@@ -1,0 +1,335 @@
+use crate::domain::device::Device;
+use crate::domain::user::{AccountStatus, User, normalize_email};
+use mongodb::bson::doc;
+use mongodb::bson::oid::ObjectId;
+use mongodb::options::IndexOptions;
+use mongodb::{Collection, Database, IndexModel};
+use std::sync::Arc;
+use tokio::sync::{Mutex, MutexGuard};
+
+const DUPLICATE_KEY_CODE: i32 = 11000;
+
+#[derive(Debug, thiserror::Error)]
+pub enum RepositoryError {
+    #[error("email déjà utilisé")]
+    DuplicateEmail,
+    #[error("erreur base de données : {0}")]
+    Database(#[from] mongodb::error::Error),
+}
+
+#[derive(Clone)]
+pub struct UserRepository {
+    collection: Collection<User>,
+    admin_withdrawal: Arc<Mutex<()>>,
+}
+
+impl UserRepository {
+    pub fn new(db: &Database) -> Self {
+        Self {
+            collection: db.collection("users"),
+            admin_withdrawal: Arc::new(Mutex::new(())),
+        }
+    }
+
+    pub async fn lock_admin_withdrawals(&self) -> MutexGuard<'_, ()> {
+        self.admin_withdrawal.lock().await
+    }
+
+    pub async fn count_other_active_with_role(
+        &self,
+        role: &str,
+        excluded: ObjectId,
+    ) -> Result<u64, mongodb::error::Error> {
+        let mut cursor = self
+            .collection
+            .find(doc! {
+                "_id": { "$ne": excluded },
+                "status": status_bson(AccountStatus::Active),
+            })
+            .await?;
+        let mut count = 0;
+        while cursor.advance().await? {
+            let user = cursor.deserialize_current()?;
+            if user.roles.iter().any(|granted| granted == role) {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    pub async fn ensure_indexes(&self) -> Result<(), mongodb::error::Error> {
+        let index = IndexModel::builder()
+            .keys(doc! { "email": 1 })
+            .options(IndexOptions::builder().unique(true).build())
+            .build();
+        self.collection.create_index(index).await?;
+        Ok(())
+    }
+
+    pub async fn insert(&self, user: &User) -> Result<ObjectId, RepositoryError> {
+        match self.collection.insert_one(user).await {
+            Ok(result) => Ok(result
+                .inserted_id
+                .as_object_id()
+                .expect("MongoDB génère un ObjectId à l'insertion")),
+            Err(e) if is_duplicate_key(&e) => Err(RepositoryError::DuplicateEmail),
+            Err(e) => Err(RepositoryError::Database(e)),
+        }
+    }
+
+    pub async fn find_by_email(&self, email: &str) -> Result<Option<User>, mongodb::error::Error> {
+        self.collection
+            .find_one(doc! { "email": normalize_email(email) })
+            .await
+    }
+
+    pub async fn find_by_id(&self, id: ObjectId) -> Result<Option<User>, mongodb::error::Error> {
+        self.collection.find_one(doc! { "_id": id }).await
+    }
+
+    pub async fn list(
+        &self,
+        skip: u64,
+        limit: i64,
+        email: Option<&str>,
+        status: Option<AccountStatus>,
+    ) -> Result<(Vec<User>, u64), mongodb::error::Error> {
+        let mut filter = mongodb::bson::Document::new();
+        if let Some(email) = email {
+            filter.insert("email", normalize_email(email));
+        }
+        if let Some(status) = status {
+            filter.insert("status", status_bson(status));
+        }
+        let total = self.collection.count_documents(filter.clone()).await?;
+        let mut cursor = self
+            .collection
+            .find(filter)
+            .sort(doc! { "created_at": 1, "_id": 1 })
+            .skip(skip)
+            .limit(limit)
+            .await?;
+        let mut users = Vec::new();
+        while cursor.advance().await? {
+            users.push(cursor.deserialize_current()?);
+        }
+        Ok((users, total))
+    }
+
+    pub async fn update_roles(
+        &self,
+        id: ObjectId,
+        roles: &[String],
+    ) -> Result<bool, mongodb::error::Error> {
+        let roles_bson = mongodb::bson::to_bson(roles).expect("map de chaînes sérialisable");
+        let update = doc! { "$set": {
+            "roles": roles_bson,
+            "updated_at": mongodb::bson::DateTime::now(),
+        } };
+        let result = self
+            .collection
+            .update_one(doc! { "_id": id }, update)
+            .await?;
+        Ok(result.matched_count == 1)
+    }
+
+    pub async fn update_whitelist(
+        &self,
+        id: ObjectId,
+        whitelist_only: bool,
+    ) -> Result<bool, mongodb::error::Error> {
+        let update = doc! { "$set": {
+            "whitelist_only": whitelist_only,
+            "updated_at": mongodb::bson::DateTime::now(),
+        } };
+        let result = self
+            .collection
+            .update_one(doc! { "_id": id }, update)
+            .await?;
+        Ok(result.matched_count == 1)
+    }
+
+    pub async fn add_device(
+        &self,
+        id: ObjectId,
+        device: &Device,
+    ) -> Result<bool, mongodb::error::Error> {
+        let device_bson = mongodb::bson::to_bson(device).expect("appareil sérialisable");
+        let update = doc! {
+            "$push": { "devices": device_bson },
+            "$set": { "updated_at": mongodb::bson::DateTime::now() },
+        };
+        let result = self
+            .collection
+            .update_one(doc! { "_id": id }, update)
+            .await?;
+        Ok(result.matched_count == 1)
+    }
+
+    pub async fn touch_device(
+        &self,
+        id: ObjectId,
+        secret_hash: &str,
+        last_ip: Option<&str>,
+    ) -> Result<bool, mongodb::error::Error> {
+        let update = doc! { "$set": {
+            "devices.$[appareil].last_seen": mongodb::bson::DateTime::now(),
+            "devices.$[appareil].last_ip": last_ip,
+        } };
+        let result = self
+            .collection
+            .update_one(doc! { "_id": id }, update)
+            .array_filters(vec![doc! { "appareil.secret_hash": secret_hash }])
+            .await?;
+        Ok(result.matched_count == 1)
+    }
+
+    pub async fn remove_device(
+        &self,
+        id: ObjectId,
+        device_id: &str,
+    ) -> Result<bool, mongodb::error::Error> {
+        let update = doc! {
+            "$pull": { "devices": { "id": device_id } },
+            "$set": { "updated_at": mongodb::bson::DateTime::now() },
+        };
+        let result = self
+            .collection
+            .update_one(doc! { "_id": id }, update)
+            .await?;
+        Ok(result.modified_count == 1)
+    }
+
+    pub async fn count_created_since(
+        &self,
+        since: mongodb::bson::DateTime,
+    ) -> Result<u64, mongodb::error::Error> {
+        self.collection
+            .count_documents(doc! { "created_at": { "$gte": since } })
+            .await
+    }
+
+    pub async fn update_password(
+        &self,
+        id: ObjectId,
+        password_hash: &str,
+    ) -> Result<bool, mongodb::error::Error> {
+        let update = doc! { "$set": {
+            "password_hash": password_hash,
+            "updated_at": mongodb::bson::DateTime::now(),
+        } };
+        let result = self
+            .collection
+            .update_one(doc! { "_id": id }, update)
+            .await?;
+        Ok(result.matched_count == 1)
+    }
+
+    pub async fn update_email(&self, id: ObjectId, email: &str) -> Result<bool, RepositoryError> {
+        let update = doc! { "$set": {
+            "email": email,
+            "updated_at": mongodb::bson::DateTime::now(),
+        } };
+        match self.collection.update_one(doc! { "_id": id }, update).await {
+            Ok(result) => Ok(result.matched_count == 1),
+            Err(e) if is_duplicate_key(&e) => Err(RepositoryError::DuplicateEmail),
+            Err(e) => Err(RepositoryError::Database(e)),
+        }
+    }
+
+    pub async fn update_name(
+        &self,
+        id: ObjectId,
+        name: &str,
+    ) -> Result<bool, mongodb::error::Error> {
+        let update = doc! { "$set": {
+            "name": name,
+            "updated_at": mongodb::bson::DateTime::now(),
+        } };
+        let result = self
+            .collection
+            .update_one(doc! { "_id": id }, update)
+            .await?;
+        Ok(result.matched_count == 1)
+    }
+
+    pub async fn update_status(
+        &self,
+        id: ObjectId,
+        status: AccountStatus,
+    ) -> Result<bool, mongodb::error::Error> {
+        let update = doc! { "$set": {
+            "status": status_bson(status),
+            "updated_at": mongodb::bson::DateTime::now(),
+        } };
+        let result = self
+            .collection
+            .update_one(doc! { "_id": id }, update)
+            .await?;
+        Ok(result.matched_count == 1)
+    }
+
+    pub async fn delete(&self, id: ObjectId) -> Result<bool, mongodb::error::Error> {
+        let result = self.collection.delete_one(doc! { "_id": id }).await?;
+        Ok(result.deleted_count == 1)
+    }
+}
+
+fn status_bson(status: AccountStatus) -> mongodb::bson::Bson {
+    mongodb::bson::to_bson(&status).expect("statut sérialisable")
+}
+
+fn is_duplicate_key(e: &mongodb::error::Error) -> bool {
+    use mongodb::error::{ErrorKind, WriteFailure};
+    matches!(
+        &*e.kind,
+        ErrorKind::Write(WriteFailure::WriteError(write_error))
+            if write_error.code == DUPLICATE_KEY_CODE
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn test_db() -> Database {
+        let client = mongodb::Client::with_uri_str("mongodb://localhost:27017")
+            .await
+            .expect("MongoDB locale requise pour les tests d'intégration");
+        client.database(&format!("auth_test_{}", ObjectId::new()))
+    }
+
+    fn user(email: &str) -> User {
+        User::new(email, "$argon2id$test".to_string(), Vec::new())
+    }
+
+    #[tokio::test]
+    async fn doublon_email_renvoie_une_erreur_propre() {
+        let db = test_db().await;
+        let repo = UserRepository::new(&db);
+        repo.ensure_indexes().await.unwrap();
+
+        repo.insert(&user("doublon@test.fr")).await.unwrap();
+
+        let err = repo.insert(&user("Doublon@Test.FR")).await.unwrap_err();
+        assert!(matches!(err, RepositoryError::DuplicateEmail));
+
+        db.drop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn find_by_email_normalise_la_recherche() {
+        let db = test_db().await;
+        let repo = UserRepository::new(&db);
+        repo.ensure_indexes().await.unwrap();
+
+        let id = repo.insert(&user("martin@test.fr")).await.unwrap();
+        let found = repo.find_by_email("  MARTIN@test.FR ").await.unwrap();
+        assert_eq!(found.expect("utilisateur trouvé").id, Some(id));
+
+        let absent = repo.find_by_email("inconnu@test.fr").await.unwrap();
+        assert!(absent.is_none());
+
+        db.drop().await.unwrap();
+    }
+}

@@ -1,0 +1,43 @@
+# environment = "dev"                  # dev par défaut ; prod force Secure sur les cookies et interdit tls = "none"
+
+[project]
+name = "my-product"                    # nom du service renvoyé par /ping et /health
+env_prefix = "APP"                     # préfixe des surcharges d'environnement : APP__SECTION__CLE
+
+[server]
+host = "127.0.0.1"                     # interface d'écoute (0.0.0.0 dans un conteneur)
+port = 8080                            # port d'écoute, surchargé par PORT
+log_level = "INFO"                     # niveau de journalisation JSON
+
+[token]
+ttl_minutes = 15                       # durée de vie de l'access token
+cookie_prefix = "app"                  # cookies app_token, app_refresh et app_device
+cookie_secure = false                  # attribut Secure des cookies en dev (toujours actif en prod)
+refresh_ttl_days = 7                   # durée de vie du refresh token
+issuer = "authenticator"               # claim iss des jetons, surchargé par JWT_ISSUER
+audience = "authenticator"             # audience propre au service, toujours présente dans aud
+
+[[portals]]
+name = "admin"                         # portail d'administration, obligatoire et jamais open
+audience = "app-portal-admin"          # audience ajoutée au jeton des utilisateurs qui ont le rôle admin
+
+[[portals]]
+name = "home"                          # portail d'accueil, en-tête X-Portal attendu : portail_home
+audience = "app-portal-home"           # audience ajoutée au jeton des utilisateurs admis sur home
+open = true                            # admet tout utilisateur qui a au moins un rôle portail
+
+[registration]
+default_roles = []                     # rôles attribués à l'inscription (admin refusé)
+
+[mail]
+host = "127.0.0.1"                     # serveur SMTP local (Mailpit)
+port = 1025                            # port SMTP de Mailpit
+tls = "none"                           # tls, starttls ou none (none : dev et hôte loopback uniquement)
+from = "My Product <no-reply@my-product.local>"  # expéditeur des mails
+
+[password_reset]
+url = "http://localhost:5173/reset-password"  # page du front qui consomme ?token=
+product_name = "My Product"            # nom du produit, placeholder {product_name}
+ttl_minutes = 15                       # durée de vie du lien de réinitialisation
+# subject = "Votre mot de passe {product_name}"  # sujet du mail, facultatif ; placeholders {product_name}, {url}, {ttl_minutes}
+# body = "Ouvrez {url} (valable {ttl_minutes} minutes)."  # corps texte du mail, facultatif ; doit contenir {url}

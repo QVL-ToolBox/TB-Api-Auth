@@ -1,0 +1,12 @@
+/target
+
+.env
+.env.*
+!.env.example
+
+/config.toml
+
+.idea/
+.vscode/
+*.swp
+*.tmp
