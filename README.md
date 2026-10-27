@@ -36,7 +36,7 @@ pour la Gateway (voir [Accès de `/validate`](#accès-de-validate)), `GET /porta
 
 ```toml
 [dependencies]
-auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.8.1" }
+auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.9.0" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 

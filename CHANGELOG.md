@@ -5,6 +5,19 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Semantic Versioning](https://semver.org/lang/fr/).
 
+## [0.9.0] - 2026-10-27
+
+**Changement incompatible** : `RunError::PasswordChecker` et `AdminSeedError::PasswordHash` portent désormais l'erreur `argon2::password_hash::Error` de password-hash 0.6. Un dépôt mince qui nomme ou déstructure ce type doit passer à argon2 0.6.
+
+### Sécurité
+
+- Correction de l'alerte GHSA-qwgh-2vcv-g2f7 (block-buffer 0.10.4) : la crate ne dépend plus de la lignée `digest` 0.10.
+
+### Modifié
+
+- Migration vers argon2 0.6 et sha2 0.11. Les nouveaux hachages restent en Argon2id `v=19`, `m=19456`, `t=2`, `p=1`, désormais fixés explicitement. Les hachages PHC existants restent vérifiés, et l'empreinte SHA-256 des jetons (reset, refresh, appareil) est inchangée.
+- Le sel des nouveaux hachages est tiré par argon2 lui-même. Le hash factice du démarrage part d'un secret produit par le générateur de jetons sécurisés.
+
 ## [0.8.1] - 2026-10-20
 
 ### Modifié

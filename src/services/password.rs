@@ -1,32 +1,36 @@
-use argon2::Argon2;
-use argon2::password_hash::rand_core::{OsRng, RngCore};
-use argon2::password_hash::{
-    PasswordHash, PasswordHashString, PasswordHasher, PasswordVerifier, SaltString,
-};
+use crate::services::secure_token;
+use argon2::password_hash::{self, PasswordHasher, PasswordVerifier, phc::PasswordHash};
+use argon2::{Algorithm, Argon2, Params, Version};
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-const DUMMY_SECRET_BYTES: usize = 32;
+const MEMORY_COST_KIB: u32 = 19_456;
+const TIME_COST: u32 = 2;
+const PARALLELISM: u32 = 1;
 
-pub fn hash(password: &str) -> Result<String, argon2::password_hash::Error> {
-    let salt = SaltString::generate(&mut OsRng);
-    Ok(Argon2::default()
-        .hash_password(password.as_bytes(), &salt)?
-        .to_string())
+pub fn hash(password: &str) -> Result<String, password_hash::Error> {
+    Ok(phc_hash(password)?.to_string())
+}
+
+fn phc_hash(password: &str) -> Result<PasswordHash, password_hash::Error> {
+    argon2id()?.hash_password(password.as_bytes())
+}
+
+fn argon2id() -> Result<Argon2<'static>, argon2::Error> {
+    let params = Params::new(MEMORY_COST_KIB, TIME_COST, PARALLELISM, None)?;
+    Ok(Argon2::new(Algorithm::Argon2id, Version::V0x13, params))
 }
 
 #[derive(Clone)]
 pub struct PasswordChecker {
-    dummy_hash: Arc<PasswordHashString>,
+    dummy_hash: Arc<PasswordHash>,
     verification_slots: Arc<Semaphore>,
 }
 
 impl PasswordChecker {
-    pub fn generate() -> Result<Self, argon2::password_hash::Error> {
-        let mut secret = [0u8; DUMMY_SECRET_BYTES];
-        OsRng.fill_bytes(&mut secret);
-        let dummy_hash = PasswordHashString::new(&hash(&hex::encode(secret))?)?;
+    pub fn generate() -> Result<Self, password_hash::Error> {
+        let dummy_hash = phc_hash(&secure_token::generate())?;
         Ok(Self {
             dummy_hash: Arc::new(dummy_hash),
             verification_slots: Arc::new(Semaphore::new(concurrent_verification_limit())),
@@ -35,11 +39,10 @@ impl PasswordChecker {
 
     pub fn verify(&self, candidate: &str, stored_hash: Option<&str>) -> bool {
         let real_hash = stored_hash.and_then(|stored| PasswordHash::new(stored).ok());
-        let dummy_hash = self.dummy_hash.password_hash();
         let matched = Argon2::default()
             .verify_password(
                 candidate.as_bytes(),
-                real_hash.as_ref().unwrap_or(&dummy_hash),
+                real_hash.as_ref().unwrap_or(&self.dummy_hash),
             )
             .is_ok();
         matched && real_hash.is_some()
