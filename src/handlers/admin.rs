@@ -5,6 +5,7 @@ use crate::middleware::auth::{ADMIN_ROLE, PortalAdmin};
 use crate::repository::users::RepositoryError;
 use crate::services::jwt::Claims;
 use crate::services::password;
+use crate::services::revocation::{self, revoke_all_sessions};
 use crate::state::AppState;
 use crate::validation;
 use axum::Json;
@@ -214,25 +215,7 @@ pub async fn delete_device(
 ) -> Result<Json<MeResponse>, AppError> {
     let user_id = parse_target_id(&id)?;
     let user = find_target(&state, user_id).await?;
-
-    if user.whitelist_only && user.devices.len() <= 1 {
-        return Err(AppError::Validation(
-            "retirer le dernier appareil d'un compte restreint le verrouillerait définitivement"
-                .to_string(),
-        ));
-    }
-
-    let removed = state
-        .users
-        .remove_device(user_id, &device_id)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "Révocation de l'appareil en échec");
-            AppError::Internal
-        })?;
-    if !removed {
-        return Err(AppError::NotFound("appareil inconnu"));
-    }
+    revocation::withdraw_device(&state, &user, &device_id).await?;
 
     tracing::info!(
         admin_id = %admin.sub,
@@ -265,7 +248,7 @@ pub async fn update_status(
     } else {
         ensure_not_self(&admin, user_id)?;
         withdraw_admin_access(&state, user_id, write_status).await?;
-        revoke_sessions(&state, user_id).await;
+        revoke_all_sessions(&state, user_id).await;
     }
 
     tracing::info!(
@@ -344,6 +327,7 @@ pub async fn delete_user(
     let user_id = parse_target_id(&id)?;
     ensure_not_self(&admin, user_id)?;
     withdraw_admin_access(&state, user_id, || delete_account(&state, user_id)).await?;
+    revoke_all_sessions(&state, user_id).await;
 
     tracing::info!(admin_id = %admin.sub, target_id = %user_id, "Admin : compte supprimé");
     Ok(StatusCode::NO_CONTENT)
@@ -377,6 +361,7 @@ pub async fn update_password(
     if !updated {
         return Err(AppError::NotFound("utilisateur inconnu"));
     }
+    revoke_all_sessions(&state, user_id).await;
 
     tracing::info!(admin_id = %admin.sub, target_id = %user_id, "Admin : mot de passe réinitialisé");
     Ok(StatusCode::NO_CONTENT)
@@ -498,12 +483,6 @@ async fn delete_account(state: &AppState, user_id: ObjectId) -> Result<(), AppEr
         AppError::Internal
     })?;
     require_found(deleted)
-}
-
-async fn revoke_sessions(state: &AppState, user_id: ObjectId) {
-    if let Err(e) = state.refresh_tokens.revoke_all_for_user(user_id).await {
-        tracing::error!(error = %e, "Révocation des refresh tokens en échec");
-    }
 }
 
 fn require_found(found: bool) -> Result<(), AppError> {

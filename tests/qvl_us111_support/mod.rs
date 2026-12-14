@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use crate::common::*;
-use auth::testing::{AppState, RateLimitRule, Settings, User, router};
+use auth::testing::{AppState, Config, RateLimitRule, Settings, User, router};
 use auth::testing::{Environment, build_password_reset_mailer, hash_password};
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -56,7 +56,10 @@ pub fn every_unusable_hash() -> Vec<StoredHash> {
 }
 
 pub fn state_without_login_quota(db: &Database) -> AppState {
-    let config = test_config(Environment::Dev, false, Vec::new());
+    state_without_login_quota_for(db, test_config(Environment::Dev, false, Vec::new()))
+}
+
+pub fn state_without_login_quota_for(db: &Database, config: Config) -> AppState {
     let password_reset_mailer = build_password_reset_mailer(&config).unwrap();
     let mut rate_limit = test_rate_limit();
     rate_limit.login = RateLimitRule {
@@ -81,7 +84,11 @@ pub fn state_without_login_quota(db: &Database) -> AppState {
 }
 
 pub async fn prepared_state(db: &Database) -> AppState {
-    let state = state_without_login_quota(db);
+    prepared_state_for(db, test_config(Environment::Dev, false, Vec::new())).await
+}
+
+pub async fn prepared_state_for(db: &Database, config: Config) -> AppState {
+    let state = state_without_login_quota_for(db, config);
     state.users.ensure_indexes().await.unwrap();
     state.roles.ensure_indexes().await.unwrap();
     state.reset_tokens.ensure_indexes().await.unwrap();

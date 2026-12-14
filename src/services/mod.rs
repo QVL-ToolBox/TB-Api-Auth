@@ -5,4 +5,6 @@ pub mod jwt;
 pub mod mail;
 pub mod password;
 pub mod rate_limit;
+pub mod revocation;
 pub mod secure_token;
+pub mod web_session;

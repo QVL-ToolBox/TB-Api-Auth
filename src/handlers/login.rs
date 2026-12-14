@@ -1,6 +1,9 @@
 use crate::domain::user::{User, normalize_email};
 use crate::error::AppError;
-use crate::handlers::session::{Client, Origin, Session, open_session};
+use crate::handlers::cookie_session::{
+    Session, cookie_client, into_cookie_session, read_device_secret,
+};
+use crate::handlers::session::{Origin, open_session};
 use crate::state::AppState;
 use crate::validation;
 use axum::Json;
@@ -35,13 +38,11 @@ pub async fn login(
         .enforce(format!("{client_ip}|{}", normalize_email(&request.email)))?;
 
     let user = authenticate(&state, request).await?;
-    let client = Client {
-        headers: &headers,
-        ip: client_ip,
-    };
-    let session = open_session(&state, &user, Origin::Login, client).await?;
+    let device_secret = read_device_secret(&state, &headers);
+    let client = cookie_client(&headers, client_ip, device_secret.as_deref());
+    let issued = open_session(&state, &user, Origin::Login, client).await?;
     record_login_event(&state, &user).await;
-    Ok(session)
+    Ok(into_cookie_session(&state, issued))
 }
 
 async fn authenticate(state: &AppState, request: LoginRequest) -> Result<User, AppError> {

@@ -1,9 +1,11 @@
 pub mod admin;
 pub mod analytics;
+pub mod cookie_session;
 pub mod health;
 pub mod internal;
 pub mod login;
 pub mod me;
+pub mod oauth;
 pub mod password;
 pub mod ping;
 pub mod portals;

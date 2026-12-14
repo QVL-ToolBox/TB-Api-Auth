@@ -5,6 +5,37 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Semantic Versioning](https://semver.org/lang/fr/).
 
+## [0.10.0] - 2026-12-14
+
+### Ajouté
+
+- Section facultative `[oauth]` (`login_url`, `authorize_path`, `[[oauth.clients]]` avec `client_id`, `name`, `redirect_uris`), validée au démarrage : URI de redirection `https://` ou schéma privé en nom de domaine inversé, boucles locales et caractères `*`, `?`, `#`, `%`, `\`, `@`, `;`, `,`, `'`, `"` refusés, champ `secret` refusé, `client_id` unique. Sans cette section, rien ne change (#300).
+- `GET /v1/oauth/authorize` : connexion native par le navigateur avec PKCE S256 et `state`, session web exigée (cookies d'accès et de rafraîchissement, lus sans rotation), page de confirmation HTML sans script ni style, protégée par `X-Frame-Options: DENY` et une CSP `form-action` limitée à la cible de la `redirect_uri` (#300).
+- `POST /v1/oauth/authorize` : confirmation `allow` ou `deny` en formulaire, contrôle d'`Origin`, quota par IP, code d'autorisation à usage unique valable 60 s (#300).
+- Collection `oauth_grants` (empreintes seulement, index TTL et index uniques créés au démarrage quand `[oauth]` est présente) et variables `AUTH_RATE_LIMIT_TOKEN_MAX` / `AUTH_RATE_LIMIT_TOKEN_WINDOW_SECS` (défaut 30 / 60 s) (#300).
+- Les routes OAuth ne sont montées que sous `/v1` et répondent 404 sans section `[oauth]` (#300).
+- `POST /v1/oauth/token` : corps JSON, `grant_type=authorization_code` (code consommé avant tout contrôle, PKCE S256 en temps constant, appareil reconnu par `device_secret` ou créé au nom du client, refus `device_not_allowed` sur un compte restreint, famille révoquée si le code est rejoué) et `grant_type=refresh_token` (client et secret d'appareil vérifiés avant consommation, rotation). Jetons et secret d'appareil dans le corps seulement, aucun cookie, `Cache-Control: no-store` et `Pragma: no-cache`, erreurs RFC 6749 §5.2 à corps constant (#301).
+- `POST /v1/oauth/revoke` : révoque la famille d'un jeton natif du client, répond toujours 200 sauf `client_id` inconnu (400) ou quota dépassé (429, quota de `/oauth/token`) (#301).
+- Corps limité à 8 Kio sur `POST /v1/oauth/token`, `/v1/oauth/revoke` et `/v1/oauth/authorize` ; au-delà, 400 `invalid_request` (#301).
+- Clés `oauth.refresh_idle_days` (défaut 30, de 1 à 90) et `oauth.family_max_days` (défaut 90, de 1 à 180, au moins égale à l'inactivité) : un jeton natif expire à `min(maintenant + inactivité, échéance de la famille)`, l'échéance de la famille n'est jamais prolongée (#301).
+- `DELETE /v1/me/devices/{device_id}` (et `/me/devices/{device_id}`) : l'utilisateur retire un de ses appareils et révoque ses sessions natives ; 404 pour un appareil qui n'est pas le sien, 400 pour le dernier appareil d'un compte restreint (#301).
+- Quota `/oauth/token` et `/oauth/revoke` distinct, par IP résolue et `client_id` déclaré (les `client_id` inconnus d'une IP partagent un seau), réglé par `AUTH_RATE_LIMIT_TOKEN_*` (#301).
+
+### Modifié
+
+- `refresh_tokens` : champs facultatifs `client_id`, `device_id` et `family_expires_at`, absents des jetons web (jamais écrits à `null`) ; les documents existants restent lisibles sans migration (#301).
+- `POST /refresh` refuse (401, jeton non consommé) un jeton de famille native ; `POST /logout` ne révoque plus qu'une famille web (#301).
+- La réinitialisation du mot de passe par l'administrateur (`PUT /users/{id}/password`) et la suppression d'un compte révoquent désormais toutes les sessions. Toute révocation globale (mot de passe changé ou réinitialisé, statut modifié, compte supprimé) supprime aussi les autorisations natives non consommées (#301).
+- La suppression d'un appareil par l'administrateur révoque les sessions natives liées à cet appareil. Sur un compte restreint, le retrait est atomique : deux suppressions simultanées ne peuvent plus laisser le compte sans appareil, la seconde reçoit 400 (#301).
+- `POST /refresh` : une panne de base à la lecture du jeton rend 500 au lieu de poursuivre la rotation sans contrôle de transport ni d'appareil (#301).
+- Un appareil créé par un échange de code est retiré si l'échange échoue ensuite (#301).
+- `POST /v1/oauth/authorize` relit le compte : un compte non actif reçoit `access_denied` et la demande est consommée (#301).
+- Section `[oauth]` : clé inconnue refusée au démarrage ; `login_url` avec le port par défaut explicite (`:443` en https, `:80` en http) refusé, car son origine ne correspondrait jamais à l'en-tête `Origin` (#301).
+
+### Interne
+
+- Refactor interne : l'ouverture de session, la rotation du refresh token et la révocation de famille forment un cœur indépendant du transport (`handlers/session.rs`), qui reçoit le secret d'appareil déjà extrait et rend les jetons émis. Le transport par cookies de `/login`, `/refresh` et `/logout` est isolé dans `handlers/cookie_session.rs`. Aucune route, réponse, donnée ni configuration modifiée (#298).
+
 ## [0.9.0] - 2026-10-27
 
 **Changement incompatible** : `RunError::PasswordChecker` et `AdminSeedError::PasswordHash` portent désormais l'erreur `argon2::password_hash::Error` de password-hash 0.6. Un dépôt mince qui nomme ou déstructure ce type doit passer à argon2 0.6.

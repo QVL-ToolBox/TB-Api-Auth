@@ -1,11 +1,12 @@
 pub mod login_events;
+pub mod oauth_grants;
 pub mod refresh_tokens;
 pub mod reset_tokens;
 pub mod roles;
 pub mod settings;
 pub mod users;
 
-use mongodb::bson::doc;
+use mongodb::bson::{DateTime, doc};
 use mongodb::options::ClientOptions;
 use mongodb::{Client, Database};
 use std::time::Duration;
@@ -30,4 +31,8 @@ pub async fn connect(uri: &str) -> Result<Database, DatabaseError> {
         .ok_or(DatabaseError::MissingDatabaseName)?;
     db.run_command(doc! { "ping": 1 }).await?;
     Ok(db)
+}
+
+fn later_than(instant: DateTime, delay: Duration) -> DateTime {
+    DateTime::from_millis(instant.timestamp_millis() + delay.as_millis() as i64)
 }

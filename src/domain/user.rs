@@ -108,6 +108,10 @@ impl User {
             .iter()
             .find(|device| device.secret_hash == secret_hash)
     }
+
+    pub fn has_device(&self, device_id: &str) -> bool {
+        self.devices.iter().any(|device| device.id == device_id)
+    }
 }
 
 #[cfg(test)]

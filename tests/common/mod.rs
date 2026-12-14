@@ -122,6 +122,7 @@ pub fn test_config(
         registration: RegistrationConfig { default_roles },
         mail: None,
         password_reset: None,
+        oauth: None,
     }
 }
 
@@ -168,6 +169,10 @@ pub fn test_rate_limit() -> RateLimitConfig {
             window: std::time::Duration::from_secs(900),
         },
         refresh: RateLimitRule {
+            max: 30,
+            window: std::time::Duration::from_secs(60),
+        },
+        token: RateLimitRule {
             max: 30,
             window: std::time::Duration::from_secs(60),
         },

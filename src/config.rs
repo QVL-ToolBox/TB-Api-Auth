@@ -12,6 +12,8 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::time::Duration;
 
+pub mod oauth;
+
 pub const MIN_JWT_SECRET_BYTES: usize = 32;
 pub const MIN_INTERNAL_API_SECRET_BYTES: usize = 32;
 pub const ENV_PREFIX_SEPARATOR: &str = "__";
@@ -76,6 +78,8 @@ pub enum ConfigError {
         key: &'static str,
         placeholder: &'static str,
     },
+    #[error("client OAuth déclaré plusieurs fois : {0}")]
+    DuplicateOAuthClient(String),
 }
 
 impl From<figment::Error> for ConfigError {
@@ -99,6 +103,8 @@ pub struct Config {
     pub mail: Option<MailConfig>,
     #[serde(default)]
     pub password_reset: Option<PasswordResetConfig>,
+    #[serde(default)]
+    pub oauth: Option<oauth::OAuthConfig>,
 }
 
 impl Config {
@@ -314,6 +320,7 @@ pub fn load(path: &str) -> Result<Settings, ConfigError> {
     ensure_required_values(&config)?;
     validate_config(&config)?;
     ensure_mail_setup(&config)?;
+    oauth::validate(config.oauth.as_ref(), config.environment)?;
 
     let secrets = load_secrets()?;
     validate_secrets(&secrets)?;
@@ -542,6 +549,10 @@ fn load_rate_limit() -> Result<RateLimitConfig, ConfigError> {
         refresh: RateLimitRule {
             max: rate_limit_max("AUTH_RATE_LIMIT_REFRESH_MAX", 30)?,
             window: rate_limit_window("AUTH_RATE_LIMIT_REFRESH_WINDOW_SECS", 60)?,
+        },
+        token: RateLimitRule {
+            max: rate_limit_max("AUTH_RATE_LIMIT_TOKEN_MAX", 30)?,
+            window: rate_limit_window("AUTH_RATE_LIMIT_TOKEN_WINDOW_SECS", 60)?,
         },
     })
 }

@@ -147,17 +147,18 @@ fn free_port() -> u16 {
 }
 
 fn example_binary() -> PathBuf {
+    let name = format!("minimal{}", std::env::consts::EXE_SUFFIX);
     let test_binary = std::env::current_exe().unwrap();
-    let profile_dir = test_binary.parent().unwrap().parent().unwrap();
-    let binary = profile_dir
-        .join("examples")
-        .join(format!("minimal{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        binary.exists(),
-        "exemple minimal introuvable : {}",
-        binary.display()
-    );
-    binary
+    test_binary
+        .ancestors()
+        .map(|directory| directory.join("examples").join(&name))
+        .find(|candidate| candidate.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "exemple minimal introuvable au-dessus de {}",
+                test_binary.display()
+            )
+        })
 }
 
 fn assert_clean_shutdown(server: &mut RunningServer) {

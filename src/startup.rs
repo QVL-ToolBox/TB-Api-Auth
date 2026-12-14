@@ -104,6 +104,9 @@ fn build_password_reset_mailer_or_warn(
 
 async fn prepare_database(state: &AppState) -> Result<(), RunError> {
     ensure_indexes(state).await.map_err(RunError::Indexes)?;
+    ensure_oauth_indexes(state)
+        .await
+        .map_err(RunError::Indexes)?;
     state
         .roles
         .ensure_portal_roles(&state.settings.config.portals)
@@ -126,6 +129,13 @@ async fn ensure_indexes(state: &AppState) -> Result<(), mongodb::error::Error> {
     state.reset_tokens.ensure_indexes().await?;
     state.login_events.ensure_indexes().await?;
     state.refresh_tokens.ensure_indexes().await
+}
+
+async fn ensure_oauth_indexes(state: &AppState) -> Result<(), mongodb::error::Error> {
+    if state.settings.config.oauth.is_none() {
+        return Ok(());
+    }
+    state.oauth_grants.ensure_indexes().await
 }
 
 async fn listen(state: AppState) -> Result<(), RunError> {
@@ -340,6 +350,7 @@ mod tests {
             },
             mail: None,
             password_reset: None,
+            oauth: None,
         };
         let secrets = Secrets {
             jwt_secret: "un-secret-jwt-de-test-suffisamment-long!!".to_string(),
@@ -356,6 +367,7 @@ mod tests {
                     login: rule(100),
                     forgot: rule(100),
                     refresh: rule(100),
+                    token: rule(100),
                 },
                 version: "0.0.0-test".to_string(),
             },

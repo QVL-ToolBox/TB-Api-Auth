@@ -17,6 +17,12 @@ pub enum RepositoryError {
     Database(#[from] mongodb::error::Error),
 }
 
+pub enum DeviceRemoval {
+    Removed,
+    NotFound,
+    LastDevice,
+}
+
 #[derive(Clone)]
 pub struct UserRepository {
     collection: Collection<User>,
@@ -198,6 +204,24 @@ impl UserRepository {
             .update_one(doc! { "_id": id }, update)
             .await?;
         Ok(result.modified_count == 1)
+    }
+
+    pub async fn remove_device_keeping_another(
+        &self,
+        id: ObjectId,
+        device_id: &str,
+    ) -> Result<DeviceRemoval, mongodb::error::Error> {
+        let update = doc! {
+            "$pull": { "devices": { "id": device_id } },
+            "$set": { "updated_at": mongodb::bson::DateTime::now() },
+        };
+        let filter = doc! { "_id": id, "devices.1": { "$exists": true } };
+        let result = self.collection.update_one(filter, update).await?;
+        Ok(match (result.matched_count, result.modified_count) {
+            (0, _) => DeviceRemoval::LastDevice,
+            (_, 1) => DeviceRemoval::Removed,
+            _ => DeviceRemoval::NotFound,
+        })
     }
 
     pub async fn count_created_since(

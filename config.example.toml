@@ -41,3 +41,16 @@ product_name = "My Product"            # nom du produit, placeholder {product_na
 ttl_minutes = 15                       # durée de vie du lien de réinitialisation
 # subject = "Votre mot de passe {product_name}"  # sujet du mail, facultatif ; placeholders {product_name}, {url}, {ttl_minutes}
 # body = "Ouvrez {url} (valable {ttl_minutes} minutes)."  # corps texte du mail, facultatif ; doit contenir {url}
+
+# Clients natifs (mobile), facultatif : sans cette section, /v1/oauth/* répond 404.
+# Derrière la Gateway, AUTH_TRUSTED_PROXIES doit contenir son IP pour que les quotas restent par IP cliente.
+# [oauth]
+# login_url = "https://auth.example.com/login"        # page de connexion du portail, https (http en dev), sans ?, #, @ ni port par défaut
+# authorize_path = "/api/auth/v1/oauth/authorize"     # chemin public de /v1/oauth/authorize sur l'origine de login_url
+# refresh_idle_days = 30                               # inactivité maximale d'une session native, de 1 à 90
+# family_max_days = 90                                 # durée absolue d'une session native, de 1 à 180, >= refresh_idle_days
+#
+# [[oauth.clients]]
+# client_id = "my-product-android"                    # [a-z0-9._-]{3,64}, unique
+# name = "My Product pour Android"                    # affiché sur la page de confirmation, libellé de l'appareil
+# redirect_uris = ["com.example.myproduct:/oauth/callback"]  # https://hôte/… ou schéma privé en domaine inversé, comparées octet pour octet

@@ -1,5 +1,6 @@
 use crate::config::Settings;
 use crate::repository::login_events::LoginEventRepository;
+use crate::repository::oauth_grants::OAuthGrantRepository;
 use crate::repository::refresh_tokens::RefreshTokenRepository;
 use crate::repository::reset_tokens::ResetTokenRepository;
 use crate::repository::roles::RoleRepository;
@@ -29,6 +30,8 @@ pub struct AppState {
     pub reset_tokens: ResetTokenRepository,
 
     pub refresh_tokens: RefreshTokenRepository,
+
+    pub oauth_grants: OAuthGrantRepository,
     pub jwt: Arc<JwtService>,
 
     pub password_reset_mailer: Option<Arc<PasswordResetMailer>>,
@@ -62,6 +65,7 @@ impl AppState {
             login_events: LoginEventRepository::new(&db),
             reset_tokens: ResetTokenRepository::new(&db),
             refresh_tokens: RefreshTokenRepository::new(&db),
+            oauth_grants: OAuthGrantRepository::new(&db),
             db,
             jwt,
             password_reset_mailer: password_reset_mailer.map(Arc::new),

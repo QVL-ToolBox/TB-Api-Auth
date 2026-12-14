@@ -1,5 +1,6 @@
+use super::later_than;
 use mongodb::bson::oid::ObjectId;
-use mongodb::bson::{DateTime, doc};
+use mongodb::bson::{DateTime, Document, doc};
 use mongodb::options::IndexOptions;
 use mongodb::{Collection, Database, IndexModel};
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,49 @@ pub struct RefreshToken {
     pub expires_at: DateTime,
     pub revoked: bool,
     pub created_at: DateTime,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family_expires_at: Option<DateTime>,
+}
+
+impl RefreshToken {
+    pub fn native_family(&self) -> Option<NativeFamily> {
+        Some(NativeFamily {
+            client_id: self.client_id.clone()?,
+            device_id: self.device_id.clone()?,
+            expires_at: self.family_expires_at?,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NativeFamily {
+    pub client_id: String,
+    pub device_id: String,
+    pub expires_at: DateTime,
+}
+
+impl NativeFamily {
+    pub fn open(client_id: String, device_id: String, lifetime: Duration) -> Self {
+        Self {
+            client_id,
+            device_id,
+            expires_at: later_than(DateTime::now(), lifetime),
+        }
+    }
+
+    pub fn remaining_lifetime(&self) -> Duration {
+        let remaining_millis =
+            self.expires_at.timestamp_millis() - DateTime::now().timestamp_millis();
+        Duration::from_millis(remaining_millis.max(0) as u64)
+    }
+
+    pub fn has_expired(&self) -> bool {
+        self.remaining_lifetime().is_zero()
+    }
 }
 
 pub enum RotationOutcome {
@@ -63,16 +107,25 @@ impl RefreshTokenRepository {
         family_id: ObjectId,
         token_hash: &str,
         ttl: Duration,
+        native_family: Option<&NativeFamily>,
     ) -> Result<(), mongodb::error::Error> {
         let now = DateTime::now();
+        let idle_expiry = later_than(now, ttl);
+        let expires_at = match native_family {
+            Some(family) => idle_expiry.min(family.expires_at),
+            None => idle_expiry,
+        };
         self.collection
             .insert_one(RefreshToken {
                 user_id,
                 family_id,
                 token_hash: token_hash.to_string(),
-                expires_at: DateTime::from_millis(now.timestamp_millis() + ttl.as_millis() as i64),
+                expires_at,
                 revoked: false,
                 created_at: now,
+                client_id: native_family.map(|family| family.client_id.clone()),
+                device_id: native_family.map(|family| family.device_id.clone()),
+                family_expires_at: native_family.map(|family| family.expires_at),
             })
             .await?;
         Ok(())
@@ -108,28 +161,23 @@ impl RefreshTokenRepository {
     }
 
     pub async fn revoke_family(&self, family_id: ObjectId) -> Result<u64, mongodb::error::Error> {
-        let result = self
-            .collection
-            .update_many(
-                doc! { "family_id": family_id, "revoked": false },
-                doc! { "$set": { "revoked": true } },
-            )
-            .await?;
-        Ok(result.modified_count)
+        self.revoke_matching(doc! { "family_id": family_id }).await
     }
 
     pub async fn revoke_all_for_user(
         &self,
         user_id: ObjectId,
     ) -> Result<u64, mongodb::error::Error> {
-        let result = self
-            .collection
-            .update_many(
-                doc! { "user_id": user_id, "revoked": false },
-                doc! { "$set": { "revoked": true } },
-            )
-            .await?;
-        Ok(result.modified_count)
+        self.revoke_matching(doc! { "user_id": user_id }).await
+    }
+
+    pub async fn revoke_device(
+        &self,
+        user_id: ObjectId,
+        device_id: &str,
+    ) -> Result<u64, mongodb::error::Error> {
+        self.revoke_matching(doc! { "user_id": user_id, "device_id": device_id })
+            .await
     }
 
     pub async fn find_by_hash(
@@ -139,5 +187,28 @@ impl RefreshTokenRepository {
         self.collection
             .find_one(doc! { "token_hash": token_hash })
             .await
+    }
+
+    pub async fn find_active_web_token(
+        &self,
+        token_hash: &str,
+    ) -> Result<Option<RefreshToken>, mongodb::error::Error> {
+        self.collection
+            .find_one(doc! {
+                "token_hash": token_hash,
+                "revoked": false,
+                "expires_at": { "$gt": DateTime::now() },
+                "client_id": null,
+            })
+            .await
+    }
+
+    async fn revoke_matching(&self, mut filter: Document) -> Result<u64, mongodb::error::Error> {
+        filter.insert("revoked", false);
+        let result = self
+            .collection
+            .update_many(filter, doc! { "$set": { "revoked": true } })
+            .await?;
+        Ok(result.modified_count)
     }
 }

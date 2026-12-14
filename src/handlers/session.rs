@@ -1,16 +1,13 @@
+use crate::config::oauth::OAuthConfig;
+use crate::domain::device::Device;
 use crate::domain::user::{AccountStatus, User};
 use crate::error::AppError;
-use crate::repository::refresh_tokens::RotationOutcome;
-use crate::services::{cookie, device, secure_token};
+use crate::repository::refresh_tokens::{NativeFamily, RefreshToken, RotationOutcome};
+use crate::services::{device, secure_token};
 use crate::state::AppState;
-use axum::Json;
-use axum::extract::{ConnectInfo, State};
-use axum::http::{HeaderMap, header};
-use axum::response::{AppendHeaders, IntoResponse};
 use mongodb::bson::oid::ObjectId;
 use serde::Serialize;
-use serde_json::json;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::time::Duration;
 
 #[derive(Serialize)]
@@ -20,72 +17,200 @@ pub struct SessionBody {
     pub expires_in: u64,
 }
 
-pub struct Session {
+pub struct IssuedSession {
     pub body: SessionBody,
-    pub cookies: Vec<String>,
+    pub refresh_token: String,
+    pub refresh_ttl: Duration,
+    pub learned_device_secret: Option<String>,
+    pub native_device_id: Option<String>,
 }
 
-impl IntoResponse for Session {
-    fn into_response(self) -> axum::response::Response {
-        let entetes: Vec<(header::HeaderName, String)> = self
-            .cookies
-            .into_iter()
-            .map(|valeur| (header::SET_COOKIE, valeur))
-            .collect();
-        (AppendHeaders(entetes), Json(self.body)).into_response()
+impl IssuedSession {
+    pub fn enrolled_device_id(&self) -> Option<&str> {
+        self.learned_device_secret.as_ref()?;
+        self.native_device_id.as_deref()
+    }
+}
+
+pub const SIGNED_OUT_MESSAGE: &str = "Déconnecté.";
+
+#[derive(Clone, Copy)]
+pub enum Origin<'a> {
+    Login,
+    Refresh(&'a RefreshToken),
+    Authorization(NativeAuthorization<'a>),
+}
+
+impl Origin<'_> {
+    fn family_id(self) -> ObjectId {
+        match self {
+            Origin::Login => ObjectId::new(),
+            Origin::Refresh(token) => token.family_id,
+            Origin::Authorization(authorization) => authorization.family_id,
+        }
     }
 }
 
 #[derive(Clone, Copy)]
-pub enum Origin {
-    Login,
-    Refresh { family_id: ObjectId },
+pub struct NativeAuthorization<'a> {
+    pub family_id: ObjectId,
+    pub client_id: &'a str,
+    pub device_label: &'a str,
 }
 
-impl Origin {
-    fn family_id(self) -> ObjectId {
+#[derive(Clone, Copy)]
+pub enum Transport<'a> {
+    Web,
+    Native { client_id: &'a str },
+}
+
+impl Transport<'_> {
+    fn admits(self, token: &RefreshToken) -> bool {
         match self {
-            Origin::Login => ObjectId::new(),
-            Origin::Refresh { family_id } => family_id,
+            Transport::Web => token.client_id.is_none(),
+            Transport::Native { client_id } => token.client_id.as_deref() == Some(client_id),
         }
+    }
+
+    fn is_native(self) -> bool {
+        matches!(self, Transport::Native { .. })
     }
 }
 
 #[derive(Clone, Copy)]
 pub struct Client<'a> {
-    pub headers: &'a HeaderMap,
+    pub user_agent: Option<&'a str>,
     pub ip: IpAddr,
+    pub device_secret: Option<&'a str>,
+}
+
+struct SessionBinding {
+    learned_device_secret: Option<String>,
+    native_family: Option<NativeFamily>,
+}
+
+impl SessionBinding {
+    fn enrolled_device_id(&self) -> Option<String> {
+        self.learned_device_secret.as_ref()?;
+        Some(self.native_family.as_ref()?.device_id.clone())
+    }
 }
 
 pub async fn open_session(
     state: &AppState,
     user: &User,
-    origin: Origin,
+    origin: Origin<'_>,
     client: Client<'_>,
-) -> Result<Session, AppError> {
+) -> Result<IssuedSession, AppError> {
     ensure_account_active(state, user, origin).await?;
 
-    let device_cookie = match origin {
-        Origin::Login => resolve_login_device(state, user, client).await?,
-        Origin::Refresh { .. } => {
+    let binding = match origin {
+        Origin::Login => SessionBinding {
+            learned_device_secret: resolve_login_device(state, user, client).await?,
+            native_family: None,
+        },
+        Origin::Refresh(token) => {
             touch_known_device(state, user, client).await;
-            None
+            SessionBinding {
+                learned_device_secret: None,
+                native_family: token.native_family(),
+            }
+        }
+        Origin::Authorization(authorization) => {
+            resolve_native_device(state, user, client, authorization).await?
         }
     };
 
-    issue_session(state, user, origin.family_id(), device_cookie).await
+    let enrolled_device_id = binding.enrolled_device_id();
+    let issued = issue_session(state, user, origin.family_id(), binding).await;
+    if let (Err(_), Some(user_id), Some(device_id)) = (&issued, user.id, enrolled_device_id) {
+        forget_enrolled_device(state, user_id, &device_id).await;
+    }
+    issued
+}
+
+pub async fn forget_enrolled_device(state: &AppState, user_id: ObjectId, device_id: &str) {
+    if let Err(e) = state.users.remove_device(user_id, device_id).await {
+        tracing::warn!(error = %e, "Retrait de l'appareil natif orphelin en échec");
+    }
+}
+
+pub async fn rotate_refresh(
+    state: &AppState,
+    refresh_token: &str,
+    device_secret: Option<&str>,
+    transport: Transport<'_>,
+) -> Result<(User, RefreshToken), AppError> {
+    let empreinte_token = secure_token::hash(refresh_token);
+
+    let stored = state
+        .refresh_tokens
+        .find_by_hash(&empreinte_token)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "Lecture du refresh token en échec");
+            AppError::Internal
+        })?;
+    match stored {
+        Some(stored) => check_before_rotation(state, &stored, device_secret, transport).await?,
+        None if transport.is_native() => return Err(AppError::InvalidToken),
+        None => {}
+    }
+    let consumed = consume_for_rotation(state, &empreinte_token).await?;
+
+    let user = state
+        .users
+        .find_by_id(consumed.user_id)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "Lecture utilisateur en échec");
+            AppError::Internal
+        })?;
+    let Some(user) = user else {
+        state
+            .refresh_tokens
+            .revoke_family(consumed.family_id)
+            .await
+            .ok();
+        return Err(AppError::InvalidToken);
+    };
+
+    Ok((user, consumed))
+}
+
+pub async fn revoke_family_of(state: &AppState, refresh_token: &str, transport: Transport<'_>) {
+    let Ok(Some(found)) = state
+        .refresh_tokens
+        .find_by_hash(&secure_token::hash(refresh_token))
+        .await
+    else {
+        return;
+    };
+    if !transport.admits(&found) {
+        return;
+    }
+    state
+        .refresh_tokens
+        .revoke_family(found.family_id)
+        .await
+        .ok();
+    tracing::info!(user_id = %found.user_id, "Déconnexion : famille de refresh tokens révoquée");
 }
 
 async fn ensure_account_active(
     state: &AppState,
     user: &User,
-    origin: Origin,
+    origin: Origin<'_>,
 ) -> Result<(), AppError> {
     let Some(refusal) = refusal_for_status(user.status) else {
         return Ok(());
     };
-    if let Origin::Refresh { family_id } = origin {
-        state.refresh_tokens.revoke_family(family_id).await.ok();
+    if let Origin::Refresh(token) = origin {
+        state
+            .refresh_tokens
+            .revoke_family(token.family_id)
+            .await
+            .ok();
         if let Some(user_id) = user.id {
             tracing::info!(
                 user_id = %user_id,
@@ -109,8 +234,8 @@ async fn issue_session(
     state: &AppState,
     user: &User,
     family_id: ObjectId,
-    device_cookie: Option<String>,
-) -> Result<Session, AppError> {
+    binding: SessionBinding,
+) -> Result<IssuedSession, AppError> {
     let user_id = user.id.ok_or(AppError::Internal)?;
     let access_token = state.jwt.issue(user).map_err(|e| {
         tracing::error!(error = %e, "Émission du token en échec");
@@ -118,7 +243,8 @@ async fn issue_session(
     })?;
 
     let refresh_token = secure_token::generate();
-    let refresh_ttl = Duration::from_secs(state.settings.config.token.refresh_ttl_days * 24 * 3600);
+    let native_family = binding.native_family;
+    let refresh_ttl = refresh_lifetime(state, native_family.as_ref())?;
     state
         .refresh_tokens
         .create(
@@ -126,6 +252,7 @@ async fn issue_session(
             family_id,
             &secure_token::hash(&refresh_token),
             refresh_ttl,
+            native_family.as_ref(),
         )
         .await
         .map_err(|e| {
@@ -133,34 +260,38 @@ async fn issue_session(
             AppError::Internal
         })?;
 
-    let token_config = &state.settings.config.token;
-    let cookie_secure = state.settings.config.cookie_secure_effective();
-    let mut cookies = vec![
-        cookie::build(
-            &token_config.access_cookie_name(),
-            &access_token,
-            state.jwt.ttl_seconds(),
-            cookie_secure,
-            token_config.cookie_domain.as_deref(),
-        ),
-        cookie::build(
-            &token_config.refresh_cookie_name(),
-            &refresh_token,
-            refresh_ttl.as_secs(),
-            cookie_secure,
-            token_config.cookie_domain.as_deref(),
-        ),
-    ];
-    cookies.extend(device_cookie);
-
-    Ok(Session {
+    Ok(IssuedSession {
         body: SessionBody {
             access_token,
             token_type: "Bearer",
             expires_in: state.jwt.ttl_seconds(),
         },
-        cookies,
+        refresh_token,
+        refresh_ttl,
+        learned_device_secret: binding.learned_device_secret,
+        native_device_id: native_family.map(|family| family.device_id),
     })
+}
+
+fn refresh_lifetime(
+    state: &AppState,
+    native_family: Option<&NativeFamily>,
+) -> Result<Duration, AppError> {
+    if native_family.is_none() {
+        return Ok(Duration::from_secs(
+            state.settings.config.token.refresh_ttl_days * 24 * 3600,
+        ));
+    }
+    Ok(native_settings(state)?.refresh_idle())
+}
+
+fn native_settings(state: &AppState) -> Result<&OAuthConfig, AppError> {
+    state
+        .settings
+        .config
+        .oauth
+        .as_ref()
+        .ok_or(AppError::Internal)
 }
 
 async fn resolve_login_device(
@@ -180,12 +311,7 @@ async fn resolve_login_device(
         return Err(AppError::DeviceNotAllowed);
     }
 
-    let label = device::label_depuis_user_agent(
-        client
-            .headers
-            .get(header::USER_AGENT)
-            .and_then(|v| v.to_str().ok()),
-    );
+    let label = device::label_depuis_user_agent(client.user_agent);
     let (appareil, secret) = device::creer(label, Some(client.ip.to_string()));
 
     let Some(user_id) = user.id else {
@@ -197,24 +323,76 @@ async fn resolve_login_device(
     }
     tracing::info!(user_id = %user_id, device_id = %appareil.id, label = %appareil.label, "Nouvel appareil appris");
 
-    let token_config = &state.settings.config.token;
-    Ok(Some(device::build_cookie(
-        &token_config.device_cookie_name(),
-        &secret,
-        state.settings.config.cookie_secure_effective(),
-        token_config.cookie_domain.as_deref(),
-    )))
+    Ok(Some(secret))
 }
 
-fn known_device_fingerprint(state: &AppState, user: &User, headers: &HeaderMap) -> Option<String> {
-    let device_cookie_name = state.settings.config.token.device_cookie_name();
-    device::secret_presente(headers, &device_cookie_name)
-        .map(|secret| secure_token::hash(&secret))
-        .filter(|fingerprint| user.device_par_empreinte(fingerprint).is_some())
+async fn resolve_native_device(
+    state: &AppState,
+    user: &User,
+    client: Client<'_>,
+    authorization: NativeAuthorization<'_>,
+) -> Result<SessionBinding, AppError> {
+    let family_lifetime = native_settings(state)?.family_lifetime();
+    let (device_id, learned_device_secret) = match known_device(user, client.device_secret) {
+        Some(known) => {
+            record_device_visit(state, user, &known.secret_hash, client.ip).await;
+            (known.id.clone(), None)
+        }
+        None => {
+            let (enrolled, secret) =
+                enroll_native_device(state, user, client, authorization.device_label).await?;
+            (enrolled.id, Some(secret))
+        }
+    };
+    Ok(SessionBinding {
+        learned_device_secret,
+        native_family: Some(NativeFamily::open(
+            authorization.client_id.to_string(),
+            device_id,
+            family_lifetime,
+        )),
+    })
+}
+
+async fn enroll_native_device(
+    state: &AppState,
+    user: &User,
+    client: Client<'_>,
+    label: &str,
+) -> Result<(Device, String), AppError> {
+    if user.whitelist_only {
+        tracing::info!(
+            user_id = ?user.id,
+            "Session native refusée : appareil inconnu sur un compte verrouillé"
+        );
+        return Err(AppError::DeviceNotAllowed);
+    }
+
+    let user_id = user.id.ok_or(AppError::Internal)?;
+    let (enrolled, secret) = device::creer(label.to_string(), Some(client.ip.to_string()));
+    state
+        .users
+        .add_device(user_id, &enrolled)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "Enregistrement de l'appareil natif en échec");
+            AppError::Internal
+        })?;
+    tracing::info!(user_id = %user_id, device_id = %enrolled.id, "Nouvel appareil natif appris");
+
+    Ok((enrolled, secret))
+}
+
+fn known_device<'u>(user: &'u User, device_secret: Option<&str>) -> Option<&'u Device> {
+    user.device_par_empreinte(&secure_token::hash(device_secret?))
+}
+
+fn known_device_fingerprint(user: &User, device_secret: Option<&str>) -> Option<String> {
+    known_device(user, device_secret).map(|device| device.secret_hash.clone())
 }
 
 async fn touch_known_device(state: &AppState, user: &User, client: Client<'_>) -> bool {
-    let Some(fingerprint) = known_device_fingerprint(state, user, client.headers) else {
+    let Some(fingerprint) = known_device_fingerprint(user, client.device_secret) else {
         return false;
     };
     record_device_visit(state, user, &fingerprint, client.ip).await;
@@ -232,31 +410,96 @@ async fn record_device_visit(state: &AppState, user: &User, secret_hash: &str, c
     }
 }
 
-pub async fn refresh(
-    State(state): State<AppState>,
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-) -> Result<impl IntoResponse, AppError> {
-    let client_ip = state.trusted_proxies.resolve(peer, &headers);
-    state.rate_limiters.refresh.enforce(client_ip.to_string())?;
+async fn check_before_rotation(
+    state: &AppState,
+    refresh: &RefreshToken,
+    device_secret: Option<&str>,
+    transport: Transport<'_>,
+) -> Result<(), AppError> {
+    if !transport.admits(refresh) {
+        tracing::warn!(
+            user_id = %refresh.user_id,
+            family_id = %refresh.family_id,
+            "Renouvellement refusé : jeton présenté hors de son transport"
+        );
+        return Err(AppError::InvalidToken);
+    }
+    match transport {
+        Transport::Web => check_web_device(state, refresh, device_secret).await,
+        Transport::Native { .. } => check_native_device(state, refresh, device_secret).await,
+    }
+}
 
-    let token = cookie::value(&headers, &state.settings.config.token.refresh_cookie_name())
-        .ok_or(AppError::InvalidToken)?;
-    let empreinte_token = secure_token::hash(&token);
+async fn check_web_device(
+    state: &AppState,
+    refresh: &RefreshToken,
+    device_secret: Option<&str>,
+) -> Result<(), AppError> {
+    let Ok(Some(user)) = state.users.find_by_id(refresh.user_id).await else {
+        return Ok(());
+    };
+    if !user.whitelist_only || known_device_fingerprint(&user, device_secret).is_some() {
+        return Ok(());
+    }
 
-    refuser_si_appareil_inconnu(&state, &empreinte_token, &headers).await?;
+    tracing::info!(
+        user_id = %refresh.user_id,
+        "Renouvellement refusé : appareil inconnu sur un compte verrouillé"
+    );
+    Err(AppError::InvalidToken)
+}
 
+async fn check_native_device(
+    state: &AppState,
+    refresh: &RefreshToken,
+    device_secret: Option<&str>,
+) -> Result<(), AppError> {
+    let native_family = refresh.native_family();
+    if native_family.is_none_or(|family| family.has_expired()) {
+        return Err(AppError::InvalidToken);
+    }
+    let owner = state.users.find_by_id(refresh.user_id).await.map_err(|e| {
+        tracing::error!(error = %e, "Lecture utilisateur en échec");
+        AppError::Internal
+    })?;
+    let Some(owner) = owner else {
+        state
+            .refresh_tokens
+            .revoke_family(refresh.family_id)
+            .await
+            .ok();
+        return Err(AppError::InvalidToken);
+    };
+    let bound_device = known_device(&owner, device_secret)
+        .is_some_and(|device| refresh.device_id.as_deref() == Some(device.id.as_str()));
+    if bound_device {
+        return Ok(());
+    }
+
+    tracing::warn!(
+        user_id = %refresh.user_id,
+        family_id = %refresh.family_id,
+        device_id = ?refresh.device_id,
+        "Renouvellement natif refusé : secret d'appareil absent ou étranger à la famille"
+    );
+    Err(AppError::InvalidToken)
+}
+
+async fn consume_for_rotation(
+    state: &AppState,
+    empreinte_token: &str,
+) -> Result<RefreshToken, AppError> {
     let outcome = state
         .refresh_tokens
-        .consume_for_rotation(&empreinte_token)
+        .consume_for_rotation(empreinte_token)
         .await
         .map_err(|e| {
             tracing::error!(error = %e, "Rotation du refresh token en échec");
             AppError::Internal
         })?;
 
-    let consumed = match outcome {
-        RotationOutcome::Rotated(token) => token,
+    match outcome {
+        RotationOutcome::Rotated(token) => Ok(token),
         RotationOutcome::ReuseDetected(token) => {
             let revoked = state
                 .refresh_tokens
@@ -269,104 +512,8 @@ pub async fn refresh(
                 revoked,
                 "Réutilisation d'un refresh token déjà tourné : famille révoquée (vol suspecté)"
             );
-            return Err(AppError::InvalidToken);
+            Err(AppError::InvalidToken)
         }
-        RotationOutcome::Unknown => return Err(AppError::InvalidToken),
-    };
-
-    let user = state
-        .users
-        .find_by_id(consumed.user_id)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "Lecture utilisateur en échec");
-            AppError::Internal
-        })?;
-    let Some(user) = user else {
-        state
-            .refresh_tokens
-            .revoke_family(consumed.family_id)
-            .await
-            .ok();
-        return Err(AppError::InvalidToken);
-    };
-
-    open_session(
-        &state,
-        &user,
-        Origin::Refresh {
-            family_id: consumed.family_id,
-        },
-        Client {
-            headers: &headers,
-            ip: client_ip,
-        },
-    )
-    .await
-}
-
-async fn refuser_si_appareil_inconnu(
-    state: &AppState,
-    empreinte_token: &str,
-    headers: &HeaderMap,
-) -> Result<(), AppError> {
-    let Ok(Some(refresh)) = state.refresh_tokens.find_by_hash(empreinte_token).await else {
-        return Ok(());
-    };
-    let Ok(Some(user)) = state.users.find_by_id(refresh.user_id).await else {
-        return Ok(());
-    };
-    if !user.whitelist_only || known_device_fingerprint(state, &user, headers).is_some() {
-        return Ok(());
+        RotationOutcome::Unknown => Err(AppError::InvalidToken),
     }
-
-    tracing::info!(
-        user_id = %refresh.user_id,
-        "Renouvellement refusé : appareil inconnu sur un compte verrouillé"
-    );
-    Err(AppError::InvalidToken)
-}
-
-pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
-    let token = cookie::value(&headers, &state.settings.config.token.refresh_cookie_name());
-
-    if let Some(token) = token
-        && let Ok(Some(found)) = state
-            .refresh_tokens
-            .find_by_hash(&secure_token::hash(&token))
-            .await
-    {
-        state
-            .refresh_tokens
-            .revoke_family(found.family_id)
-            .await
-            .ok();
-        tracing::info!(user_id = %found.user_id, "Déconnexion : famille de refresh tokens révoquée");
-    }
-
-    let token_config = &state.settings.config.token;
-    let cookie_secure = state.settings.config.cookie_secure_effective();
-    let expired = [
-        cookie::build(
-            &token_config.access_cookie_name(),
-            "",
-            0,
-            cookie_secure,
-            token_config.cookie_domain.as_deref(),
-        ),
-        cookie::build(
-            &token_config.refresh_cookie_name(),
-            "",
-            0,
-            cookie_secure,
-            token_config.cookie_domain.as_deref(),
-        ),
-    ];
-    (
-        AppendHeaders([
-            (header::SET_COOKIE, expired[0].clone()),
-            (header::SET_COOKIE, expired[1].clone()),
-        ]),
-        Json(json!({ "message": "Déconnecté." })),
-    )
 }

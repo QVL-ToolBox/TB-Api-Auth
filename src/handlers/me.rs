@@ -2,10 +2,11 @@ use crate::domain::user::{AccountStatus, User};
 use crate::error::AppError;
 use crate::middleware::auth::AuthUser;
 use crate::repository::users::RepositoryError;
+use crate::services::revocation;
 use crate::state::AppState;
 use axum::Json;
-use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, State};
 use mongodb::bson::oid::ObjectId;
 use serde::{Deserialize, Serialize};
 use validator::Validate;
@@ -74,6 +75,20 @@ pub async fn update_me(
     }
 
     let user = load_user(&state, &claims.sub).await?;
+    Ok(Json(profile(user)))
+}
+
+pub async fn delete_device(
+    State(state): State<AppState>,
+    AuthUser(claims): AuthUser,
+    Path(device_id): Path<String>,
+) -> Result<Json<MeResponse>, AppError> {
+    let mut user = load_user(&state, &claims.sub).await?;
+    if !user.has_device(&device_id) {
+        return Err(AppError::NotFound("appareil inconnu"));
+    }
+    revocation::withdraw_device(&state, &user, &device_id).await?;
+    user.devices.retain(|device| device.id != device_id);
     Ok(Json(profile(user)))
 }
 

@@ -10,6 +10,8 @@ pub use crate::config::ServerConfig;
 pub use crate::config::Settings;
 pub use crate::config::TokenConfig;
 pub use crate::config::load as load_config;
+pub use crate::config::oauth::OAuthClientConfig;
+pub use crate::config::oauth::OAuthConfig;
 pub use crate::domain::role::Portal;
 pub use crate::domain::role::Role;
 pub use crate::domain::terms::CURRENT_TERMS_VERSION;

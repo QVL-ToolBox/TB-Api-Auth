@@ -104,6 +104,7 @@ mod tests {
             registration: RegistrationConfig::default(),
             mail: None,
             password_reset: None,
+            oauth: None,
         }
     }
 
@@ -138,6 +139,10 @@ mod tests {
                         window: std::time::Duration::from_secs(900),
                     },
                     refresh: RateLimitRule {
+                        max: 30,
+                        window: std::time::Duration::from_secs(60),
+                    },
+                    token: RateLimitRule {
                         max: 30,
                         window: std::time::Duration::from_secs(60),
                     },

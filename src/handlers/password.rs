@@ -1,6 +1,7 @@
 use crate::domain::user::normalize_email;
 use crate::error::AppError;
 use crate::middleware::auth::AuthUser;
+use crate::services::revocation::revoke_all_sessions;
 use crate::services::{password, secure_token};
 use crate::state::AppState;
 use crate::validation;
@@ -78,9 +79,7 @@ pub async fn change(
         return Err(AppError::InvalidToken);
     }
 
-    if let Err(e) = state.refresh_tokens.revoke_all_for_user(user_id).await {
-        tracing::error!(error = %e, "Révocation des refresh tokens en échec");
-    }
+    revoke_all_sessions(&state, user_id).await;
 
     tracing::info!(user_id = %user_id, "Mot de passe changé");
     Ok((
@@ -177,13 +176,7 @@ pub async fn reset(
         return Err(AppError::Validation("token invalide ou expiré".to_string()));
     }
 
-    if let Err(e) = state
-        .refresh_tokens
-        .revoke_all_for_user(consumed.user_id)
-        .await
-    {
-        tracing::error!(error = %e, "Révocation des refresh tokens en échec");
-    }
+    revoke_all_sessions(&state, consumed.user_id).await;
 
     tracing::info!(user_id = %consumed.user_id, "Mot de passe réinitialisé");
     Ok((

@@ -23,6 +23,7 @@ pour la Gateway (voir [Accès de `/validate`](#accès-de-validate)), `GET /porta
 - [Configuration](#configuration)
 - [Portails](#portails)
 - [Jetons](#jetons)
+- [Clients natifs (OAuth)](#clients-natifs-oauth)
 - [Variables d'environnement](#variables-denvironnement)
 - [Administrateur initial](#administrateur-initial)
 - [API d'administration](#api-dadministration)
@@ -36,7 +37,7 @@ pour la Gateway (voir [Accès de `/validate`](#accès-de-validate)), `GET /porta
 
 ```toml
 [dependencies]
-auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.9.0" }
+auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.10.0" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -247,6 +248,84 @@ Limite connue : `JWT_SECRET` est partagé avec les backends d'un projet, qui vé
 Le contrôle de `iss` et `aud` empêche de présenter à Auth un jeton émis pour un autre service. Il
 n'empêche pas un service qui détient le secret de forger un jeton.
 
+## Clients natifs (OAuth)
+
+Une application mobile se connecte par le navigateur système : l'utilisateur, déjà connecté au portail
+d'authentification, confirme sur une page de l'API ; un code à usage unique protégé par PKCE S256 est
+échangé contre des jetons. L'application vit ensuite sans cookie : jetons et secret d'appareil circulent
+dans le corps JSON. Le web ne change pas.
+
+### Configuration `[oauth]`
+
+Section facultative. Sans elle, `/v1/oauth/authorize`, `/v1/oauth/token` et `/v1/oauth/revoke` ne sont pas
+montées et répondent 404, et la collection `oauth_grants` n'est pas indexée. Les routes OAuth n'existent
+que sous `/v1`. Toute clé inconnue est refusée au démarrage (`RunError::Config`).
+
+```toml
+[oauth]
+login_url = "https://auth.example.com/login"
+authorize_path = "/api/auth/v1/oauth/authorize"
+refresh_idle_days = 30
+family_max_days = 90
+
+[[oauth.clients]]
+client_id = "example-android"
+name = "Example pour Android"
+redirect_uris = ["com.example.app:/oauth/callback"]
+```
+
+| Clé | Contrainte | Défaut |
+|---|---|---|
+| `login_url` | URL absolue `https://` (`http://` admis en `dev`), sans identifiants, `?`, `#` ni port par défaut explicite (`:443` en https, `:80` en http). Hôte en minuscules ASCII (`[a-z0-9.-]`) : un nom internationalisé se déclare en punycode, une IPv6 littérale est refusée. Son origine est comparée octet pour octet à l'en-tête `Origin` de la confirmation. | — |
+| `authorize_path` | Chemin public de `/v1/oauth/authorize` sur l'origine de `login_url` : commence par `/`, pas par `//`, sans `?`, `#`, `%`, `\`, espace ni caractère de contrôle | — |
+| `refresh_idle_days` | Inactivité maximale d'une session native, de 1 à 90 | `30` |
+| `family_max_days` | Durée absolue d'une session native depuis l'échange du code, de 1 à 180 et au moins `refresh_idle_days` | `90` |
+| `clients` | Au moins un client. Clients publics uniquement : un champ inconnu (dont `secret`) est refusé. | — |
+| `clients.client_id` | `[a-z0-9._-]{3,64}`, unique | — |
+| `clients.name` | 1 à 64 caractères sans caractère de contrôle ; affiché sur la page de confirmation et libellé de l'appareil créé | — |
+| `clients.redirect_uris` | Au moins une. `https://<hôte>/…` sans identifiants (mêmes règles d'hôte que `login_url`), ou schéma privé en nom de domaine inversé contenant un `.` (`com.example.app:/…`). Aucune ne contient `*`, `?`, `#`, `%`, `\`, `@`, `;`, `,`, `'`, `"`, espace ni caractère de contrôle. `http` (boucles locales comprises) et les autres schémas sont refusés. Comparées octet pour octet. | — |
+
+`login_url`, `authorize_path` et les deux durées se surchargent par l'environnement
+(`APP__OAUTH__LOGIN_URL`…) ; les clients se déclarent dans le fichier.
+
+### Routes
+
+| Route | Rôle |
+|---|---|
+| `GET /v1/oauth/authorize` | Ouverte dans le navigateur. Exige la session web (cookies d'accès et de rafraîchissement, lus sans rotation) ; sinon 302 vers `login_url?redirect=…`. Valide client, URI, PKCE S256 et `state`, puis affiche la page de confirmation. |
+| `POST /v1/oauth/authorize` | Confirmation `allow` / `deny` (formulaire). Contrôle d'`Origin`, quota par IP. Un compte non actif reçoit `access_denied`. `allow` redirige vers `redirect_uri?code=…&state=…` (code valable 60 s). |
+| `POST /v1/oauth/token` | Corps JSON. `grant_type=authorization_code` (`client_id`, `redirect_uri`, `code`, `code_verifier`, `device_secret` facultatif) ou `grant_type=refresh_token` (`client_id`, `refresh_token`, `device_secret` obligatoire). Réponse : `access_token`, `token_type`, `expires_in`, `refresh_token`, `device_id`, et `device_secret` seulement quand l'appareil vient d'être créé. |
+| `POST /v1/oauth/revoke` | Corps JSON `{client_id, refresh_token}` : révoque la famille si le jeton appartient au client. Toujours 200 `{"message":"Déconnecté."}`, sauf `client_id` inconnu (400 `invalid_client`) et quota dépassé (429, même quota que `/oauth/token`). |
+| `DELETE /v1/me/devices/{device_id}` | Montée avec ou sans `[oauth]`, comme `/me`. Retire un appareil de l'utilisateur connecté et révoque ses sessions natives ; renvoie le profil. 404 pour un appareil absent du compte, 400 pour le dernier appareil d'un compte restreint. |
+
+Erreurs de `/oauth/token` et `/oauth/revoke` : 400 `{error, message}` au corps constant par code
+(`invalid_request`, `invalid_client`, `invalid_grant`, `unsupported_grant_type`). Tout refus lié au code ou
+au jeton est un `invalid_grant` identique, quel qu'en soit le motif. Exceptions : 403 `device_not_allowed`
+à l'échange du code pour un compte restreint sans secret d'appareil connu, 429 au-delà du quota. Toutes
+les réponses de `/v1/oauth/*` portent `Cache-Control: no-store` (plus `Pragma: no-cache` sur `token` et
+`revoke`, `Referrer-Policy: no-referrer` sur `authorize`) et aucune ne pose de cookie.
+
+### Sessions natives
+
+- Une famille native porte `client_id`, `device_id` et `family_expires_at`. Un jeton natif expire à
+  `min(maintenant + refresh_idle_days, family_expires_at)` ; la rotation n'allonge jamais la famille.
+- Au rafraîchissement, le jeton doit appartenir au `client_id` présenté et `device_secret` doit désigner
+  l'appareil de la famille, pour tous les comptes. Ces contrôles précèdent la consommation : un échec
+  laisse le jeton intact. Un jeton natif présenté en cookie à `/refresh` reçoit 401, sans consommation.
+- Un code rejoué révoque la famille qu'il a produite, y compris si le rejeu survient pendant l'échange.
+- Changement ou réinitialisation du mot de passe (y compris par l'administrateur), changement de statut et
+  suppression du compte révoquent toutes les familles et suppriment les autorisations non consommées.
+- La suppression d'un appareil, par l'utilisateur ou l'administrateur, révoque ses familles natives. Sur
+  un compte restreint, le retrait est atomique : il échoue (400) s'il ne reste pas un autre appareil.
+- Un appareil créé par un échange de code est retiré si l'échange échoue ensuite (enregistrement du jeton
+  en échec, rejeu détecté).
+- Une panne de base pendant un rafraîchissement donne 500, jamais `invalid_grant` : le client garde son jeton.
+- Corps limité à 8 Kio sur `POST /v1/oauth/token`, `/v1/oauth/revoke` et `/v1/oauth/authorize` : au-delà,
+  400 `invalid_request`.
+
+Limite connue : une rotation déjà en cours au moment d'une révocation globale peut insérer son nouveau jeton
+juste après celle-ci ; ce jeton reste valide. Risque accepté pour cette version.
+
 ## Variables d'environnement
 
 | Variable | Obligatoire | Rôle |
@@ -257,8 +336,9 @@ n'empêche pas un service qui détient le secret de forger un jeton.
 | `<env_prefix>__MAIL__PASSWORD` | non | Mot de passe SMTP de `[mail]` (ex. `APP__MAIL__PASSWORD`) |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | non ; si présent, `ADMIN_PASSWORD` suit la politique des mots de passe utilisateurs | Administrateur initial (voir [Administrateur initial](#administrateur-initial)) |
 | `PORT`, `JWT_ISSUER` | non | Surcharges appliquées après la lecture du fichier |
-| `AUTH_TRUSTED_PROXIES` | non | IP ou CIDR séparés par des virgules (défaut `127.0.0.1,::1`) |
+| `AUTH_TRUSTED_PROXIES` | non | IP ou CIDR séparés par des virgules (défaut `127.0.0.1,::1`). Derrière la Gateway, son IP doit y figurer : sinon tous les quotas se partagent l'IP de la Gateway. |
 | `AUTH_RATE_LIMIT_{LOGIN,FORGOT,REFRESH}_{MAX,WINDOW_SECS}` | non | Quotas (défauts 5/300 s, 3/900 s, 30/60 s) |
+| `AUTH_RATE_LIMIT_TOKEN_{MAX,WINDOW_SECS}` | non | Défaut 30/60 s. Règle deux limiteurs distincts : `POST /v1/oauth/token` et `POST /v1/oauth/revoke` partagent le premier (clé IP résolue + `client_id` déclaré ; tous les `client_id` inconnus d'une IP partagent un même seau), `POST /v1/oauth/authorize` a le second (clé IP résolue). |
 
 ## Administrateur initial
 
@@ -303,7 +383,8 @@ La base est celle que nomme `MONGO_URI`.
 |---|---|
 | `users` | Comptes. Index unique sur `email`. |
 | `roles` | Catalogue des rôles. Index unique sur `name`. |
-| `refresh_tokens` | Familles de refresh tokens (empreinte seule). Index TTL `expires_at` et index sur `token_hash`, `family_id`, `user_id`. |
+| `refresh_tokens` | Familles de refresh tokens (empreinte seule). Index TTL `expires_at` et index sur `token_hash`, `family_id`, `user_id`. Champs facultatifs `client_id`, `device_id`, `family_expires_at` pour les familles natives : absents des jetons web (jamais écrits `null`). Partout, un jeton est web quand `client_id` est absent ou `null`. |
+| `oauth_grants` | Demandes d'autorisation native puis codes (empreintes `request_hash` et `code_hash` seules, jamais les valeurs). Index TTL `expires_at`, index unique `request_hash`, index unique creux `code_hash`, index `(user_id, client_id)`. Créés seulement si `[oauth]` est présente. |
 | `password_reset_tokens` | Jetons de reset (empreinte seule). Index TTL et index unique `token_hash`. |
 | `login_events` | Événements de connexion. Index `created_at`. |
 | `settings` | Document `global` (`registration_enabled`). |
@@ -321,7 +402,9 @@ cargo test --locked -- --test-threads=1
 
 `Cargo.lock` est committé. Il a été régénéré à l'extraction : les versions résolues diffèrent de celles de
 CH-Api-Authenticator. La pipeline (`stack: rust`, `deployMode: none`) le scanne avec osv-scanner et
-cargo-audit, puis compile avec `--locked`. Sur `main`, elle pose le tag `vX.Y.Z` lu dans `Cargo.toml`.
+cargo-audit, puis compile avec `--locked`. Sur `main`, elle pose le tag `vX.Y.Z` lu dans `Cargo.toml`, puis
+publie l'instantané sur GitHub (`githubMirror: TB-Api-Auth`, licence MIT, sans `azure-pipelines.yml`). Définition
+Azure `TB-Api-Auth` (id 25), qui porte la variable secrète `GITHUB_MIRROR_TOKEN`.
 
 Missive n'est plus vendorisée : publique sur GitHub, Cargo la récupère au build (CI comprise). Pour changer
 de version, mettre à jour son tag dans `Cargo.toml`, puis `cargo update -p missive`.
@@ -410,3 +493,13 @@ Les tests du mail de réinitialisation passent par un faux serveur SMTP local (`
 - 2026-10-19 (roadmap Authenticator, étape 5) : le dépôt `QVL-ToolBox/Auth` devient `TB-Api-Auth`. L'ancienne
   URL `_git/Auth` ne redirige pas : un consommateur passe à `_git/TB-Api-Auth` à sa prochaine montée de
   version. Le nom de crate `auth` ne change pas.
+- 2026-12-14 (#300) : connexion native par code d'autorisation PKCE S256 avec page de confirmation ; la
+  session web exigée par l'authorize repose sur les deux cookies (accès et rafraîchissement web), jamais sur
+  un jeton d'accès seul.
+- 2026-12-14 (#301) : les familles natives sont liées au client et à l'appareil ; un jeton n'est accepté que
+  sur son transport (cookie pour le web, `/oauth/token` pour son client) ; le web reste inchangé.
+- 2026-12-14 (#301) : un jeton web se reconnaît à `client_id` absent ou `null`, en base comme en Rust ; les
+  champs natifs ne sont jamais écrits à `null`.
+- 2026-12-14 (#301) : toute révocation globale passe par une seule fonction, qui révoque les familles et
+  supprime les autorisations natives non consommées ; la réinitialisation par l'administrateur et la
+  suppression de compte en font désormais partie.
