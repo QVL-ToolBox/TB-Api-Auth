@@ -5,6 +5,12 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Semantic Versioning](https://semver.org/lang/fr/).
 
+## [0.10.1] - 2026-12-15
+
+### Modifié
+
+- README : procédure de déclaration d'un client natif (choix de l'URI de retour, de préférence un lien `https` vérifié App Links / Universal Links, déclaration `[oauth]` dans le dépôt mince, Gateway sans règle CORS, contrôle au redémarrage, client `@canop/auth-portals/mobile`), limite connue du parcours réel non encore éprouvé, et décisions datées #300, #301 et #306. Documentation seulement, code inchangé (#306).
+
 ## [0.10.0] - 2026-12-14
 
 ### Ajouté

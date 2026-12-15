@@ -37,7 +37,7 @@ pour la Gateway (voir [Accès de `/validate`](#accès-de-validate)), `GET /porta
 
 ```toml
 [dependencies]
-auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.10.0" }
+auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.10.1" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -255,6 +255,33 @@ d'authentification, confirme sur une page de l'API ; un code à usage unique pro
 échangé contre des jetons. L'application vit ensuite sans cookie : jetons et secret d'appareil circulent
 dans le corps JSON. Le web ne change pas.
 
+Disponible depuis la 0.10.0 (2026-12-14). Au 2026-12-15, aucun projet ne déclare `[oauth]` : les routes
+OAuth répondent 404 partout. Côté application, le client est le sous-export `@canop/auth-portals/mobile`
+(README de [TB-Portal-Authenticator](https://github.com/QVL-ToolBox/TB-Portal-Authenticator), section
+« Client mobile »). Démonstration de bout en bout contre cette API : dossier `e2e/mobile/` de
+TB-Portal-Authenticator.
+
+### Déclarer un client natif
+
+1. **Choisir l'URI de retour.** Pour un client de production, préférer un lien `https` vérifié : App Links
+   (`autoVerify`, `/.well-known/assetlinks.json`) sur Android, Universal Links
+   (`/.well-known/apple-app-site-association`) sur iOS. À défaut, un schéma privé en nom de domaine inversé
+   propre au projet (`com.example.app:/oauth/callback`), qu'une autre application peut aussi revendiquer. La
+   page servie à l'URL `https` quand l'application n'est pas installée n'a ni ressource tierce ni script
+   d'analyse, porte `Referrer-Policy: no-referrer` et ne journalise pas la requête (elle contient le code).
+2. **Déclarer `[oauth]`** dans le `config.toml` du dépôt mince (voir ci-dessous) : `login_url` = page
+   `/login` du portail d'authentification du projet, `authorize_path` = chemin public de l'authorize derrière
+   la Gateway (route `/api/auth` en `require_auth: false` : `/api/auth/v1/oauth/authorize`), un
+   `[[oauth.clients]]` par application avec ses URI exactes. Durées par défaut : 30 jours d'inactivité,
+   90 jours de vie de la session native.
+3. **Gateway** : aucune règle CORS à ajouter (l'application appelle l'API hors navigateur) ; ne jamais
+   répondre `Access-Control-Allow-Origin: *` avec `Access-Control-Allow-Credentials: true` sur
+   `/api/auth/v1/oauth/*`.
+4. **Redémarrer le service** : la section est validée au démarrage (`RunError::Config`). Contrôle : sans
+   session, `GET {authorize_path}?client_id=…` redirige vers `login_url` ; un client inconnu reçoit 400 sans
+   redirection.
+5. **Côté application** : même `client_id` et même URI de retour dans `createMobileSession`.
+
 ### Configuration `[oauth]`
 
 Section facultative. Sans elle, `/v1/oauth/authorize`, `/v1/oauth/token` et `/v1/oauth/revoke` ne sont pas
@@ -325,6 +352,10 @@ les réponses de `/v1/oauth/*` portent `Cache-Control: no-store` (plus `Pragma: 
 
 Limite connue : une rotation déjà en cours au moment d'une révocation globale peut insérer son nouveau jeton
 juste après celle-ci ; ce jeton reste valide. Risque accepté pour cette version.
+
+Limite connue : la démonstration de bout en bout appelle l'API directement, avec un navigateur simulé. Le
+parcours réel portail → Gateway → API (en-têtes `Referrer-Policy` et CSP reçus par le navigateur, retour
+après `/login`) n'a pas encore été éprouvé avec un vrai navigateur : à vérifier à la première activation.
 
 ## Variables d'environnement
 
@@ -503,3 +534,12 @@ Les tests du mail de réinitialisation passent par un faux serveur SMTP local (`
 - 2026-12-14 (#301) : toute révocation globale passe par une seule fonction, qui révoque les familles et
   supprime les autorisations natives non consommées ; la réinitialisation par l'administrateur et la
   suppression de compte en font désormais partie.
+- 2026-12-14 (#300) : la page de confirmation est obligatoire à chaque autorisation, sans mémorisation du
+  consentement. Une émission silencieuse ne s'envisagerait que pour un client dont toutes les URI sont des
+  liens `https` vérifiés, après une décision datée et un nouvel audit.
+- 2026-12-14 (#300) : les routes OAuth sont désactivées par défaut (404 sans `[oauth]`) ; clients publics
+  uniquement, déclarés dans le fichier de configuration.
+- 2026-12-14 (#301) : risque accepté pour la 0.10.0 : une rotation en vol au moment d'une révocation globale
+  peut laisser un jeton valide (voir « Sessions natives »).
+- 2026-12-15 (#306) : les schémas privés restent admis, mais un client de production utilise de préférence un
+  lien `https` vérifié (App Links, Universal Links).
