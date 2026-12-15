@@ -1,9 +1,10 @@
 use crate::domain::device::Device;
 use crate::domain::user::{AccountStatus, User, normalize_email};
-use mongodb::bson::doc;
 use mongodb::bson::oid::ObjectId;
+use mongodb::bson::{DateTime, doc};
 use mongodb::options::IndexOptions;
 use mongodb::{Collection, Database, IndexModel};
+use serde::Deserialize;
 use std::sync::Arc;
 use tokio::sync::{Mutex, MutexGuard};
 
@@ -21,6 +22,11 @@ pub enum DeviceRemoval {
     Removed,
     NotFound,
     LastDevice,
+}
+
+#[derive(Deserialize)]
+struct SessionsRevocation {
+    sessions_revoked_at: Option<DateTime>,
 }
 
 #[derive(Clone)]
@@ -130,7 +136,7 @@ impl UserRepository {
         let roles_bson = mongodb::bson::to_bson(roles).expect("map de chaînes sérialisable");
         let update = doc! { "$set": {
             "roles": roles_bson,
-            "updated_at": mongodb::bson::DateTime::now(),
+            "updated_at": DateTime::now(),
         } };
         let result = self
             .collection
@@ -146,7 +152,7 @@ impl UserRepository {
     ) -> Result<bool, mongodb::error::Error> {
         let update = doc! { "$set": {
             "whitelist_only": whitelist_only,
-            "updated_at": mongodb::bson::DateTime::now(),
+            "updated_at": DateTime::now(),
         } };
         let result = self
             .collection
@@ -163,7 +169,7 @@ impl UserRepository {
         let device_bson = mongodb::bson::to_bson(device).expect("appareil sérialisable");
         let update = doc! {
             "$push": { "devices": device_bson },
-            "$set": { "updated_at": mongodb::bson::DateTime::now() },
+            "$set": { "updated_at": DateTime::now() },
         };
         let result = self
             .collection
@@ -179,7 +185,7 @@ impl UserRepository {
         last_ip: Option<&str>,
     ) -> Result<bool, mongodb::error::Error> {
         let update = doc! { "$set": {
-            "devices.$[appareil].last_seen": mongodb::bson::DateTime::now(),
+            "devices.$[appareil].last_seen": DateTime::now(),
             "devices.$[appareil].last_ip": last_ip,
         } };
         let result = self
@@ -197,7 +203,7 @@ impl UserRepository {
     ) -> Result<bool, mongodb::error::Error> {
         let update = doc! {
             "$pull": { "devices": { "id": device_id } },
-            "$set": { "updated_at": mongodb::bson::DateTime::now() },
+            "$set": { "updated_at": DateTime::now() },
         };
         let result = self
             .collection
@@ -213,7 +219,7 @@ impl UserRepository {
     ) -> Result<DeviceRemoval, mongodb::error::Error> {
         let update = doc! {
             "$pull": { "devices": { "id": device_id } },
-            "$set": { "updated_at": mongodb::bson::DateTime::now() },
+            "$set": { "updated_at": DateTime::now() },
         };
         let filter = doc! { "_id": id, "devices.1": { "$exists": true } };
         let result = self.collection.update_one(filter, update).await?;
@@ -224,10 +230,7 @@ impl UserRepository {
         })
     }
 
-    pub async fn count_created_since(
-        &self,
-        since: mongodb::bson::DateTime,
-    ) -> Result<u64, mongodb::error::Error> {
+    pub async fn count_created_since(&self, since: DateTime) -> Result<u64, mongodb::error::Error> {
         self.collection
             .count_documents(doc! { "created_at": { "$gte": since } })
             .await
@@ -240,7 +243,7 @@ impl UserRepository {
     ) -> Result<bool, mongodb::error::Error> {
         let update = doc! { "$set": {
             "password_hash": password_hash,
-            "updated_at": mongodb::bson::DateTime::now(),
+            "updated_at": DateTime::now(),
         } };
         let result = self
             .collection
@@ -249,10 +252,33 @@ impl UserRepository {
         Ok(result.matched_count == 1)
     }
 
+    pub async fn mark_sessions_revoked(&self, id: ObjectId) -> Result<(), mongodb::error::Error> {
+        let update = doc! { "$set": {
+            "sessions_revoked_at": DateTime::now(),
+        } };
+        self.collection
+            .update_one(doc! { "_id": id }, update)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn sessions_revoked_at(
+        &self,
+        id: ObjectId,
+    ) -> Result<Option<DateTime>, mongodb::error::Error> {
+        let revocation = self
+            .collection
+            .clone_with_type::<SessionsRevocation>()
+            .find_one(doc! { "_id": id })
+            .projection(doc! { "sessions_revoked_at": 1 })
+            .await?;
+        Ok(revocation.and_then(|found| found.sessions_revoked_at))
+    }
+
     pub async fn update_email(&self, id: ObjectId, email: &str) -> Result<bool, RepositoryError> {
         let update = doc! { "$set": {
             "email": email,
-            "updated_at": mongodb::bson::DateTime::now(),
+            "updated_at": DateTime::now(),
         } };
         match self.collection.update_one(doc! { "_id": id }, update).await {
             Ok(result) => Ok(result.matched_count == 1),
@@ -268,7 +294,7 @@ impl UserRepository {
     ) -> Result<bool, mongodb::error::Error> {
         let update = doc! { "$set": {
             "name": name,
-            "updated_at": mongodb::bson::DateTime::now(),
+            "updated_at": DateTime::now(),
         } };
         let result = self
             .collection
@@ -284,7 +310,7 @@ impl UserRepository {
     ) -> Result<bool, mongodb::error::Error> {
         let update = doc! { "$set": {
             "status": status_bson(status),
-            "updated_at": mongodb::bson::DateTime::now(),
+            "updated_at": DateTime::now(),
         } };
         let result = self
             .collection

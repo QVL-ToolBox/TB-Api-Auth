@@ -3,8 +3,9 @@ use crate::domain::device::Device;
 use crate::domain::user::{AccountStatus, User};
 use crate::error::AppError;
 use crate::repository::refresh_tokens::{NativeFamily, RefreshToken, RotationOutcome};
-use crate::services::{device, secure_token};
+use crate::services::{device, revocation, secure_token};
 use crate::state::AppState;
+use mongodb::bson::DateTime;
 use mongodb::bson::oid::ObjectId;
 use serde::Serialize;
 use std::net::IpAddr;
@@ -49,6 +50,22 @@ impl Origin<'_> {
             Origin::Authorization(authorization) => authorization.family_id,
         }
     }
+
+    fn lineage(self, user_id: ObjectId) -> Option<Lineage> {
+        match self {
+            Origin::Login => None,
+            Origin::Refresh(token) => Some(Lineage {
+                family_id: token.family_id,
+                user_id,
+                credential_issued_at: token.created_at,
+            }),
+            Origin::Authorization(authorization) => Some(Lineage {
+                family_id: authorization.family_id,
+                user_id,
+                credential_issued_at: authorization.granted_at,
+            }),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +73,14 @@ pub struct NativeAuthorization<'a> {
     pub family_id: ObjectId,
     pub client_id: &'a str,
     pub device_label: &'a str,
+    pub granted_at: DateTime,
+}
+
+#[derive(Clone, Copy)]
+struct Lineage {
+    family_id: ObjectId,
+    user_id: ObjectId,
+    credential_issued_at: DateTime,
 }
 
 #[derive(Clone, Copy)]
@@ -122,11 +147,53 @@ pub async fn open_session(
     };
 
     let enrolled_device_id = binding.enrolled_device_id();
-    let issued = issue_session(state, user, origin.family_id(), binding).await;
+    let issued = issue_surviving_session(state, user, origin, binding).await;
     if let (Err(_), Some(user_id), Some(device_id)) = (&issued, user.id, enrolled_device_id) {
         forget_enrolled_device(state, user_id, &device_id).await;
     }
     issued
+}
+
+async fn issue_surviving_session(
+    state: &AppState,
+    user: &User,
+    origin: Origin<'_>,
+    binding: SessionBinding,
+) -> Result<IssuedSession, AppError> {
+    let issued = issue_session(state, user, origin.family_id(), binding).await?;
+    if let Some(lineage) = user.id.and_then(|user_id| origin.lineage(user_id)) {
+        ensure_lineage_survived(state, lineage).await?;
+    }
+    Ok(issued)
+}
+
+async fn ensure_lineage_survived(state: &AppState, lineage: Lineage) -> Result<(), AppError> {
+    if !revoked_during_issue(state, lineage).await? {
+        return Ok(());
+    }
+    revocation::revoke_family(state, lineage.family_id).await;
+    tracing::warn!(
+        user_id = %lineage.user_id,
+        family_id = %lineage.family_id,
+        "Émission annulée : révocation survenue pendant l'émission, famille révoquée"
+    );
+    Err(AppError::InvalidToken)
+}
+
+async fn revoked_during_issue(state: &AppState, lineage: Lineage) -> Result<bool, AppError> {
+    let (family_revoked, sessions_revoked_at) = tokio::try_join!(
+        state.refresh_tokens.is_family_revoked(lineage.family_id),
+        state.users.sessions_revoked_at(lineage.user_id),
+    )
+    .map_err(revocation_marker_unreadable)?;
+    let revoked_globally =
+        sessions_revoked_at.is_some_and(|revoked_at| lineage.credential_issued_at <= revoked_at);
+    Ok(family_revoked || revoked_globally)
+}
+
+fn revocation_marker_unreadable(error: mongodb::error::Error) -> AppError {
+    tracing::error!(error = %error, "Lecture du marqueur de révocation en échec");
+    AppError::Internal
 }
 
 pub async fn forget_enrolled_device(state: &AppState, user_id: ObjectId, device_id: &str) {
@@ -167,11 +234,7 @@ pub async fn rotate_refresh(
             AppError::Internal
         })?;
     let Some(user) = user else {
-        state
-            .refresh_tokens
-            .revoke_family(consumed.family_id)
-            .await
-            .ok();
+        revocation::revoke_family(state, consumed.family_id).await;
         return Err(AppError::InvalidToken);
     };
 
@@ -189,11 +252,7 @@ pub async fn revoke_family_of(state: &AppState, refresh_token: &str, transport: 
     if !transport.admits(&found) {
         return;
     }
-    state
-        .refresh_tokens
-        .revoke_family(found.family_id)
-        .await
-        .ok();
+    revocation::revoke_family(state, found.family_id).await;
     tracing::info!(user_id = %found.user_id, "Déconnexion : famille de refresh tokens révoquée");
 }
 
@@ -206,11 +265,7 @@ async fn ensure_account_active(
         return Ok(());
     };
     if let Origin::Refresh(token) = origin {
-        state
-            .refresh_tokens
-            .revoke_family(token.family_id)
-            .await
-            .ok();
+        revocation::revoke_family(state, token.family_id).await;
         if let Some(user_id) = user.id {
             tracing::info!(
                 user_id = %user_id,
@@ -463,11 +518,7 @@ async fn check_native_device(
         AppError::Internal
     })?;
     let Some(owner) = owner else {
-        state
-            .refresh_tokens
-            .revoke_family(refresh.family_id)
-            .await
-            .ok();
+        revocation::revoke_family(state, refresh.family_id).await;
         return Err(AppError::InvalidToken);
     };
     let bound_device = known_device(&owner, device_secret)
@@ -501,15 +552,10 @@ async fn consume_for_rotation(
     match outcome {
         RotationOutcome::Rotated(token) => Ok(token),
         RotationOutcome::ReuseDetected(token) => {
-            let revoked = state
-                .refresh_tokens
-                .revoke_family(token.family_id)
-                .await
-                .unwrap_or(0);
+            revocation::revoke_family(state, token.family_id).await;
             tracing::warn!(
                 user_id = %token.user_id,
                 family_id = %token.family_id,
-                revoked,
                 "Réutilisation d'un refresh token déjà tourné : famille révoquée (vol suspecté)"
             );
             Err(AppError::InvalidToken)

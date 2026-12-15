@@ -8,11 +8,24 @@ const LAST_DEVICE_REFUSAL: &str =
     "retirer le dernier appareil d'un compte restreint le verrouillerait définitivement";
 
 pub async fn revoke_all_sessions(state: &AppState, user_id: ObjectId) {
+    if let Err(e) = state.users.mark_sessions_revoked(user_id).await {
+        tracing::error!(error = %e, "Marquage de la révocation des sessions en échec");
+    }
     if let Err(e) = state.refresh_tokens.revoke_all_for_user(user_id).await {
         tracing::error!(error = %e, "Révocation des refresh tokens en échec");
     }
     if let Err(e) = state.oauth_grants.delete_unconsumed_for_user(user_id).await {
         tracing::error!(error = %e, "Suppression des autorisations natives en attente en échec");
+    }
+}
+
+pub async fn revoke_family(state: &AppState, family_id: ObjectId) {
+    if let Err(error) = state.refresh_tokens.revoke_family(family_id).await {
+        tracing::error!(
+            error = %error,
+            family_id = %family_id,
+            "Révocation de la famille de refresh tokens en échec"
+        );
     }
 }
 

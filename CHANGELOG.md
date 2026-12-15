@@ -5,6 +5,14 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Semantic Versioning](https://semver.org/lang/fr/).
 
+## [0.10.2] - 2026-12-15
+
+### Sécurité
+
+- Une rotation de refresh token en cours au moment d'une révocation n'émet plus de jeton vivant. La révocation d'une famille (réutilisation détectée, déconnexion, compte non actif) écrit d'abord un marqueur dans la nouvelle collection `revoked_families` (index unique sur `family_id`, TTL de 180 jours sur `revoked_at`, créés au démarrage) ; la révocation globale des sessions date d'abord le champ `sessions_revoked_at` de l'utilisateur. Après l'insertion du nouveau jeton, `POST /refresh` et `POST /v1/oauth/token` (`refresh_token` et `authorization_code`) relisent ces marqueurs : famille marquée, ou jeton consommé (ou autorisation) émis au plus tard à la révocation globale, et la famille est révoquée à nouveau, la réponse est 401 (web, sans cookie) ou `invalid_grant` (natif), et l'appareil créé par l'échange est retiré. Une lecture de marqueur en échec rend 500 (#335).
+- Conséquence d'usage : deux rafraîchissements simultanés du même jeton peuvent désormais être refusés tous les deux ; l'utilisateur se reconnecte (#335).
+- Un échec de révocation d'une famille est journalisé en erreur partout, au lieu d'être ignoré (#335).
+
 ## [0.10.1] - 2026-12-15
 
 ### Modifié

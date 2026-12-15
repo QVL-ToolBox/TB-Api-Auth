@@ -67,15 +67,19 @@ pub enum RotationOutcome {
     Unknown,
 }
 
+const REVOKED_FAMILY_MEMORY: Duration = Duration::from_secs(180 * 24 * 3600);
+
 #[derive(Clone)]
 pub struct RefreshTokenRepository {
     collection: Collection<RefreshToken>,
+    revoked_families: Collection<Document>,
 }
 
 impl RefreshTokenRepository {
     pub fn new(db: &Database) -> Self {
         Self {
             collection: db.collection("refresh_tokens"),
+            revoked_families: db.collection("revoked_families"),
         }
     }
 
@@ -98,6 +102,24 @@ impl RefreshTokenRepository {
         self.collection.create_index(unique_hash).await?;
         self.collection.create_index(family).await?;
         self.collection.create_index(user).await?;
+        self.ensure_revoked_family_indexes().await
+    }
+
+    async fn ensure_revoked_family_indexes(&self) -> Result<(), mongodb::error::Error> {
+        let unique_family = IndexModel::builder()
+            .keys(doc! { "family_id": 1 })
+            .options(IndexOptions::builder().unique(true).build())
+            .build();
+        let ttl = IndexModel::builder()
+            .keys(doc! { "revoked_at": 1 })
+            .options(
+                IndexOptions::builder()
+                    .expire_after(REVOKED_FAMILY_MEMORY)
+                    .build(),
+            )
+            .build();
+        self.revoked_families.create_index(unique_family).await?;
+        self.revoked_families.create_index(ttl).await?;
         Ok(())
     }
 
@@ -160,8 +182,32 @@ impl RefreshTokenRepository {
         }
     }
 
-    pub async fn revoke_family(&self, family_id: ObjectId) -> Result<u64, mongodb::error::Error> {
-        self.revoke_matching(doc! { "family_id": family_id }).await
+    pub async fn revoke_family(&self, family_id: ObjectId) -> Result<(), mongodb::error::Error> {
+        let marked = self.mark_family_revoked(family_id).await;
+        let revoked = self.revoke_matching(doc! { "family_id": family_id }).await;
+        marked.and(revoked.map(|_| ()))
+    }
+
+    pub async fn is_family_revoked(
+        &self,
+        family_id: ObjectId,
+    ) -> Result<bool, mongodb::error::Error> {
+        let markers = self
+            .revoked_families
+            .count_documents(doc! { "family_id": family_id })
+            .await?;
+        Ok(markers > 0)
+    }
+
+    async fn mark_family_revoked(&self, family_id: ObjectId) -> Result<(), mongodb::error::Error> {
+        self.revoked_families
+            .update_one(
+                doc! { "family_id": family_id },
+                doc! { "$set": { "revoked_at": DateTime::now() } },
+            )
+            .upsert(true)
+            .await?;
+        Ok(())
     }
 
     pub async fn revoke_all_for_user(

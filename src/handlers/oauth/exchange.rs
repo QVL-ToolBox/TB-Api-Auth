@@ -5,6 +5,7 @@ use crate::config::oauth::{OAuthClientConfig, OAuthConfig};
 use crate::domain::user::User;
 use crate::handlers::session::{NativeAuthorization, Origin, forget_enrolled_device, open_session};
 use crate::repository::oauth_grants::OAuthGrant;
+use crate::services::revocation::revoke_family;
 use crate::services::secure_token;
 use crate::state::AppState;
 use axum::response::Response;
@@ -48,11 +49,12 @@ impl<'a> CodeExchange<'a> {
             && pkce::verifies(self.code_verifier, &grant.code_challenge)
     }
 
-    fn authorization(&self, family_id: ObjectId) -> NativeAuthorization<'_> {
+    fn authorization(&self, family_id: ObjectId, grant: &OAuthGrant) -> NativeAuthorization<'_> {
         NativeAuthorization {
             family_id,
             client_id: &self.client.client_id,
             device_label: &self.client.name,
+            granted_at: grant.created_at,
         }
     }
 }
@@ -78,7 +80,7 @@ pub async fn exchange_code(
     let issued = open_session(
         state,
         &user,
-        Origin::Authorization(exchange.authorization(family_id)),
+        Origin::Authorization(exchange.authorization(family_id, &grant)),
         native_client(client_ip, exchange.device_secret),
     )
     .await
@@ -166,15 +168,5 @@ async fn ensure_not_replayed(
             revoke_family(state, family_id).await;
             Err(storage_failure(error))
         }
-    }
-}
-
-async fn revoke_family(state: &AppState, family_id: ObjectId) {
-    if let Err(error) = state.refresh_tokens.revoke_family(family_id).await {
-        tracing::error!(
-            error = %error,
-            family_id = %family_id,
-            "Révocation de la famille native en échec"
-        );
     }
 }

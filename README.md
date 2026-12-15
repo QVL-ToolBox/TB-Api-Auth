@@ -37,7 +37,7 @@ pour la Gateway (voir [Accès de `/validate`](#accès-de-validate)), `GET /porta
 
 ```toml
 [dependencies]
-auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.10.1" }
+auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.10.2" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -345,13 +345,17 @@ les réponses de `/v1/oauth/*` portent `Cache-Control: no-store` (plus `Pragma: 
 - La suppression d'un appareil, par l'utilisateur ou l'administrateur, révoque ses familles natives. Sur
   un compte restreint, le retrait est atomique : il échoue (400) s'il ne reste pas un autre appareil.
 - Un appareil créé par un échange de code est retiré si l'échange échoue ensuite (enregistrement du jeton
-  en échec, rejeu détecté).
+  en échec, rejeu détecté, révocation survenue pendant l'échange).
 - Une panne de base pendant un rafraîchissement donne 500, jamais `invalid_grant` : le client garde son jeton.
 - Corps limité à 8 Kio sur `POST /v1/oauth/token`, `/v1/oauth/revoke` et `/v1/oauth/authorize` : au-delà,
   400 `invalid_request`.
+- Une révocation (de famille ou globale) survenue pendant un rafraîchissement ou un échange de code annule
+  l'émission : `invalid_grant` en natif, 401 sans cookie sur le web. Deux rafraîchissements simultanés du
+  même jeton peuvent donc être refusés tous les deux : l'utilisateur se reconnecte.
 
-Limite connue : une rotation déjà en cours au moment d'une révocation globale peut insérer son nouveau jeton
-juste après celle-ci ; ce jeton reste valide. Risque accepté pour cette version.
+Limite connue : la suppression d'un appareil pendant une rotation de l'une de ses familles peut laisser un
+refresh token non révoqué. Il est inutilisable (son appareil n'existe plus) ; seul le jeton d'accès déjà
+émis reste valable jusqu'à son expiration (`token.ttl_minutes`, 15 dans l'exemple).
 
 Limite connue : la démonstration de bout en bout appelle l'API directement, avec un navigateur simulé. Le
 parcours réel portail → Gateway → API (en-têtes `Referrer-Policy` et CSP reçus par le navigateur, retour
@@ -412,9 +416,10 @@ La base est celle que nomme `MONGO_URI`.
 
 | Collection | Contenu |
 |---|---|
-| `users` | Comptes. Index unique sur `email`. |
+| `users` | Comptes. Index unique sur `email`. Champ facultatif `sessions_revoked_at`, daté par chaque révocation globale des sessions. |
 | `roles` | Catalogue des rôles. Index unique sur `name`. |
 | `refresh_tokens` | Familles de refresh tokens (empreinte seule). Index TTL `expires_at` et index sur `token_hash`, `family_id`, `user_id`. Champs facultatifs `client_id`, `device_id`, `family_expires_at` pour les familles natives : absents des jetons web (jamais écrits `null`). Partout, un jeton est web quand `client_id` est absent ou `null`. |
+| `revoked_families` | Marqueurs de familles révoquées (`family_id`, `revoked_at`). Index unique `family_id`, index TTL de 180 jours sur `revoked_at`. Créés au démarrage, avec ou sans `[oauth]`. |
 | `oauth_grants` | Demandes d'autorisation native puis codes (empreintes `request_hash` et `code_hash` seules, jamais les valeurs). Index TTL `expires_at`, index unique `request_hash`, index unique creux `code_hash`, index `(user_id, client_id)`. Créés seulement si `[oauth]` est présente. |
 | `password_reset_tokens` | Jetons de reset (empreinte seule). Index TTL et index unique `token_hash`. |
 | `login_events` | Événements de connexion. Index `created_at`. |
@@ -543,3 +548,10 @@ Les tests du mail de réinitialisation passent par un faux serveur SMTP local (`
   peut laisser un jeton valide (voir « Sessions natives »).
 - 2026-12-15 (#306) : les schémas privés restent admis, mais un client de production utilise de préférence un
   lien `https` vérifié (App Links, Universal Links).
+- 2026-12-15 (#335) : toute révocation écrit un marqueur avant de révoquer (`revoked_families` pour une
+  famille, `sessions_revoked_at` pour la révocation globale), relu après l'insertion du nouveau jeton par
+  le rafraîchissement et l'échange de code : une émission en vol pendant une révocation est annulée. Une
+  révocation globale annule l'émission dont le jeton consommé ou l'autorisation date d'avant elle (ou de la
+  même milliseconde). Deux rafraîchissements simultanés du même jeton peuvent être refusés tous les deux,
+  l'utilisateur se reconnecte. Les dates comparées viennent de l'horloge d'Auth : une instance par projet,
+  ou des horloges synchronisées. Le risque accepté le 2026-12-14 (#301) pour la rotation en vol est levé.

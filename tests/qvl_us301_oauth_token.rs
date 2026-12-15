@@ -737,29 +737,42 @@ async fn la_rotation_refuse_l_ancien_jeton_et_sa_reutilisation_revoque_la_famill
 }
 
 #[tokio::test]
-async fn deux_rafraichissements_concurrents_donnent_un_succes_et_revoquent_la_famille() {
+async fn deux_rafraichissements_concurrents_donnent_au_plus_un_succes_et_revoquent_toute_la_famille()
+ {
     let fixture = Fixture::with_oauth().await;
-    let (_, _, tokens) = fixture.native_user(ALICE).await;
+    let (id, _, tokens) = fixture.native_user(ALICE).await;
 
     let (first, second) = tokio::join!(
         fixture.refresh_native(&tokens.refresh, tokens.secret()),
         fixture.refresh_native(&tokens.refresh, tokens.secret())
     );
 
-    let mut statuses = vec![first.status, second.status];
-    statuses.sort();
-    assert_eq!(statuses, vec![StatusCode::OK, StatusCode::BAD_REQUEST]);
-    let winner = if first.status == StatusCode::OK {
-        &first
-    } else {
-        &second
-    };
-    let rotated = NativeTokens::from_reply(winner);
-    assert_invalid_grant(
-        &fixture
-            .refresh_native(&rotated.refresh, tokens.secret())
-            .await,
-        "famille révoquée",
+    let statuses = [first.status, second.status];
+    assert!(
+        statuses.contains(&StatusCode::BAD_REQUEST),
+        "au moins un refus : {statuses:?}"
+    );
+    assert!(
+        statuses
+            .iter()
+            .all(|status| *status == StatusCode::OK || *status == StatusCode::BAD_REQUEST),
+        "{statuses:?}"
+    );
+    for reply in [&first, &second] {
+        if reply.status == StatusCode::BAD_REQUEST {
+            assert_invalid_grant(reply, "perdant");
+        }
+        if let Some(issued) = reply.json()["refresh_token"].as_str() {
+            assert_invalid_grant(
+                &fixture.refresh_native(issued, tokens.secret()).await,
+                "jeton rendu par une des deux requêtes",
+            );
+        }
+    }
+    assert_eq!(
+        fixture.live_native_tokens_of(id).await,
+        0,
+        "famille entièrement révoquée"
     );
     fixture.finish().await;
 }
