@@ -51,6 +51,13 @@ impl Origin<'_> {
         }
     }
 
+    fn deleted_account_refusal(self) -> AppError {
+        match self {
+            Origin::Login => AppError::Unauthorized,
+            Origin::Refresh(_) | Origin::Authorization(_) => AppError::InvalidToken,
+        }
+    }
+
     fn lineage(self, user_id: ObjectId) -> Option<Lineage> {
         match self {
             Origin::Login => None,
@@ -161,8 +168,12 @@ async fn issue_surviving_session(
     origin: Origin<'_>,
     binding: SessionBinding,
 ) -> Result<IssuedSession, AppError> {
+    let user_id = user.id.ok_or(AppError::Internal)?;
     let issued = issue_session(state, user, origin.family_id(), binding).await?;
-    if let Some(lineage) = user.id.and_then(|user_id| origin.lineage(user_id)) {
+    if revocation::clean_up_if_account_deleted(state, user_id).await? {
+        return Err(origin.deleted_account_refusal());
+    }
+    if let Some(lineage) = origin.lineage(user_id) {
         ensure_lineage_survived(state, lineage).await?;
     }
     Ok(issued)

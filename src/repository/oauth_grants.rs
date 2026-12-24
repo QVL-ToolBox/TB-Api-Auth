@@ -221,6 +221,14 @@ impl OAuthGrantRepository {
             .await?;
         Ok(result.deleted_count)
     }
+
+    pub async fn delete_for_user(&self, user_id: ObjectId) -> Result<u64, mongodb::error::Error> {
+        let result = self
+            .collection
+            .delete_many(doc! { "user_id": user_id })
+            .await?;
+        Ok(result.deleted_count)
+    }
 }
 
 fn awaiting_decision(request_hash: &str, user_id: ObjectId) -> Document {

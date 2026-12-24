@@ -5,6 +5,13 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Semantic Versioning](https://semver.org/lang/fr/).
 
+## [0.11.1] - 2026-12-24
+
+### Corrigé
+
+- La suppression d'un compte (`POST /me/delete` et `DELETE /users/{id}`) efface ses documents dans `refresh_tokens`, `password_reset_tokens` et `oauth_grants`, avec ou sans `[oauth]`, au lieu de seulement révoquer les sessions. L'effacement a lieu après la confirmation des applications et avant la suppression du compte : s'il échoue, la réponse est 500 et le compte est conservé. `revoked_families`, sans identifiant d'utilisateur, est conservée (#470).
+- Une connexion, un rafraîchissement, un échange de code, une demande d'autorisation native ou un lien de réinitialisation en cours pendant la suppression ne laisse plus de document ni de refresh token utilisable : le compte est revérifié après l'écriture. Un access token émis juste avant la suppression reste valable jusqu'à son expiration. Réponse 401 sur le web, `invalid_grant` au point de jeton, `invalid_request` sur `GET /v1/oauth/authorize`, 202 inchangé sans envoi de mail sur `POST /password/forgot` (#470).
+
 ## [0.11.0] - 2026-12-23
 
 ### Ajouté

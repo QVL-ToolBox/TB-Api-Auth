@@ -100,6 +100,11 @@ impl UserRepository {
         self.collection.find_one(doc! { "_id": id }).await
     }
 
+    pub async fn exists(&self, id: ObjectId) -> Result<bool, mongodb::error::Error> {
+        let accounts = self.collection.count_documents(doc! { "_id": id }).await?;
+        Ok(accounts > 0)
+    }
+
     pub async fn list(
         &self,
         skip: u64,

@@ -217,6 +217,14 @@ impl RefreshTokenRepository {
         self.revoke_matching(doc! { "user_id": user_id }).await
     }
 
+    pub async fn delete_for_user(&self, user_id: ObjectId) -> Result<u64, mongodb::error::Error> {
+        let result = self
+            .collection
+            .delete_many(doc! { "user_id": user_id })
+            .await?;
+        Ok(result.deleted_count)
+    }
+
     pub async fn revoke_device(
         &self,
         user_id: ObjectId,

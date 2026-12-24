@@ -1,7 +1,7 @@
 use crate::domain::user::normalize_email;
 use crate::error::AppError;
 use crate::middleware::auth::AuthUser;
-use crate::services::revocation::revoke_all_sessions;
+use crate::services::revocation::{clean_up_if_account_deleted, revoke_all_sessions};
 use crate::services::{password, secure_token};
 use crate::state::AppState;
 use crate::validation;
@@ -135,6 +135,9 @@ async fn send_reset_link(state: &AppState, email: &str) -> Result<(), AppError> 
             tracing::error!(error = %e, "Enregistrement du token de reset en échec");
             AppError::Internal
         })?;
+    if clean_up_if_account_deleted(state, user_id).await? {
+        return Ok(());
+    }
 
     let mailer = Arc::clone(mailer);
     let recipient = user.email;

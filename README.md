@@ -38,7 +38,7 @@ pour la Gateway (voir [Accès de `/validate`](#accès-de-validate)), `GET /porta
 
 ```toml
 [dependencies]
-auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.11.0" }
+auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.11.1" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -381,8 +381,9 @@ les réponses de `/v1/oauth/*` portent `Cache-Control: no-store` (plus `Pragma: 
   l'appareil de la famille, pour tous les comptes. Ces contrôles précèdent la consommation : un échec
   laisse le jeton intact. Un jeton natif présenté en cookie à `/refresh` reçoit 401, sans consommation.
 - Un code rejoué révoque la famille qu'il a produite, y compris si le rejeu survient pendant l'échange.
-- Changement ou réinitialisation du mot de passe (y compris par l'administrateur), changement de statut et
-  suppression du compte révoquent toutes les familles et suppriment les autorisations non consommées.
+- Changement ou réinitialisation du mot de passe (y compris par l'administrateur) et changement de statut
+  révoquent toutes les familles et suppriment les autorisations non consommées. La suppression du compte efface
+  toutes les familles et toutes les autorisations.
 - La suppression d'un appareil, par l'utilisateur ou l'administrateur, révoque ses familles natives. Sur
   un compte restreint, le retrait est atomique : il échoue (400) s'il ne reste pas un autre appareil.
 - Un appareil créé par un échange de code est retiré si l'échange échoue ensuite (enregistrement du jeton
@@ -441,10 +442,17 @@ personal_data_path = "/api/billing/me"
   journalisée en `WARN`. Le portail `admin` n'y figure jamais.
 
 La suppression se déroule dans cet ordre : contrôle du dernier admin, `DELETE` de toutes les applications en
-parallèle, connexions, compte, sessions. Chaque appel porte un jeton de 60 s au nom de l'utilisateur, limité au
-rôle et à l'audience du portail, dure 10 s au plus et ne suit aucune redirection. Seul un 2xx vaut
-confirmation. Après un échec, l'utilisateur recommence : `DELETE /me` doit donc répondre 204 même s'il n'y a plus
-rien à effacer.
+parallèle, sessions, connexions, compte, puis second passage sur les sessions et les connexions. Chaque appel
+porte un jeton de 60 s au nom de l'utilisateur, limité au rôle et à l'audience du portail, dure 10 s au plus et
+ne suit aucune redirection. Seul un 2xx vaut confirmation. Après un échec, l'utilisateur recommence :
+`DELETE /me` doit donc répondre 204 même s'il n'y a plus rien à effacer.
+
+L'étape « sessions » date d'abord `sessions_revoked_at`, ce qui annule tout rafraîchissement en cours, puis
+efface les documents de l'utilisateur dans `refresh_tokens`, `password_reset_tokens` et `oauth_grants`, avec ou
+sans `[oauth]`. Si elle échoue, la réponse est 500 et le compte est conservé : il suffit de recommencer, après
+reconnexion si la session est déjà effacée. Le second passage retire ce qu'une requête simultanée aurait écrit
+avant la suppression du compte. Une requête qui écrit après constate que le compte n'existe plus, efface son
+document et n'émet rien. `revoked_families` est conservée : elle ne contient pas l'identifiant de l'utilisateur.
 
 Ce jeton contient aussi `token.audience`, exigée par `/validate` : l'API d'authentification l'accepte donc au nom
 de l'utilisateur (`/me` par exemple) pendant ces 60 s, plus la tolérance de 60 s sur `exp`. Une application qui
@@ -458,7 +466,10 @@ bloque toute suppression de compte (502 `erasure_incomplete`). Ne déclarer `per
 délai de la Gateway sur `/api/auth` et sur les routes d'administration doit dépasser 10 s (15 s conseillées).
 
 Limites connues : un access token déjà émis reste valable jusqu'à son expiration, et une application peut
-recréer un profil vide pendant ce temps. La suppression d'un admin actif garde le verrou des retraits d'accès
+recréer un profil vide pendant ce temps. Si le second passage échoue, l'erreur est journalisée et la suppression
+reste acquise : un document écrit pendant la suppression peut alors subsister jusqu'à son expiration, inutilisable
+sans compte. Une connexion simultanée peut aussi laisser un événement dans `login_events`, sans compte associé.
+La suppression d'un admin actif garde le verrou des retraits d'accès
 pendant les appels : une application lente retarde alors les autres retraits et suppressions. Pour tout autre
 compte, le verrou n'est pris qu'après les appels, le temps de revérifier le dernier admin et de supprimer. Si ce
 compte est devenu entre-temps le seul admin actif, la réponse est 409 `last_admin` alors que les applications ont
@@ -671,3 +682,6 @@ Les tests du mail de réinitialisation passent par un faux serveur SMTP local (`
   compte. Une application qui ne confirme pas bloque la suppression et l'utilisateur réessaie : ni file, ni tâche
   de reprise, ni donnée orpheline. `personal_data_path` est refusé sur `admin`, car le jeton d'effacement
   porterait alors le rôle `admin`.
+- 2026-12-24 (#470) : la suppression d'un compte efface ses documents de session au lieu de les révoquer, avant
+  le compte pour rester relançable, puis une seconde fois après lui. Connexion, rafraîchissement, échange de
+  code, demande d'autorisation et lien de réinitialisation vérifient après écriture que le compte existe encore.

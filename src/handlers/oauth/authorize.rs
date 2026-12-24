@@ -10,6 +10,7 @@ use crate::config::oauth::{OAuthClientConfig, OAuthConfig};
 use crate::domain::user::{AccountStatus, User};
 use crate::error::AppError;
 use crate::repository::oauth_grants::AuthorizationRequest;
+use crate::services::revocation::clean_up_if_account_deleted;
 use crate::services::secure_token;
 use crate::state::AppState;
 use axum::Extension;
@@ -164,6 +165,9 @@ async fn show_confirmation(
         )
         .await
         .map_err(storage_failure)?;
+    if clean_up_if_account_deleted(state, user_id).await? {
+        return Err(OAuthError::InvalidRequest);
+    }
     Ok(ConfirmationPage {
         client_name: &request.client.name,
         account_email: &user.email,

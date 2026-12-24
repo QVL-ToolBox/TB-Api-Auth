@@ -1,7 +1,7 @@
 use crate::config::PortalConfig;
 use crate::error::AppError;
 use crate::services::admin_guard::{find_target, is_active_admin, withdraw_admin_access};
-use crate::services::revocation::revoke_all_sessions;
+use crate::services::revocation::{delete_session_documents, erase_sessions};
 use crate::state::AppState;
 use mongodb::bson::oid::ObjectId;
 use reqwest::redirect::Policy;
@@ -40,7 +40,7 @@ async fn run_erasure(state: AppState, user_id: ObjectId) -> Result<ErasureReport
     erase_everywhere(&state, user_id).await.inspect_err(|e| {
         tracing::warn!(error = %e, user_id = %user_id, "Suppression du compte non aboutie");
     })?;
-    revoke_all_sessions(&state, user_id).await;
+    delete_session_documents(&state, user_id).await.ok();
     delete_login_events(&state, user_id).await.ok();
 
     let config = &state.settings.config;
@@ -70,6 +70,7 @@ async fn erase_services_then_account(state: &AppState, user_id: ObjectId) -> Res
 }
 
 async fn erase_local_data(state: &AppState, user_id: ObjectId) -> Result<(), AppError> {
+    erase_sessions(state, user_id).await?;
     delete_login_events(state, user_id).await?;
     delete_account(state, user_id).await
 }

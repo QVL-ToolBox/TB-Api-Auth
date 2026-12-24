@@ -50,9 +50,7 @@ impl ResetTokenRepository {
         token_hash: &str,
         ttl: Duration,
     ) -> Result<(), mongodb::error::Error> {
-        self.collection
-            .delete_many(doc! { "user_id": user_id })
-            .await?;
+        self.delete_for_user(user_id).await?;
         let now = DateTime::now();
         let expires_at = DateTime::from_millis(now.timestamp_millis() + ttl.as_millis() as i64);
         self.collection
@@ -65,6 +63,14 @@ impl ResetTokenRepository {
             })
             .await?;
         Ok(())
+    }
+
+    pub async fn delete_for_user(&self, user_id: ObjectId) -> Result<u64, mongodb::error::Error> {
+        let result = self
+            .collection
+            .delete_many(doc! { "user_id": user_id })
+            .await?;
+        Ok(result.deleted_count)
     }
 
     pub async fn consume(

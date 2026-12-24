@@ -19,6 +19,57 @@ pub async fn revoke_all_sessions(state: &AppState, user_id: ObjectId) {
     }
 }
 
+pub async fn erase_sessions(state: &AppState, user_id: ObjectId) -> Result<(), AppError> {
+    state
+        .users
+        .mark_sessions_revoked(user_id)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "Marquage de la révocation des sessions en échec");
+            AppError::Internal
+        })?;
+    delete_session_documents(state, user_id).await
+}
+
+pub async fn delete_session_documents(state: &AppState, user_id: ObjectId) -> Result<(), AppError> {
+    let (refresh_tokens, reset_tokens, oauth_grants) = tokio::join!(
+        state.refresh_tokens.delete_for_user(user_id),
+        state.reset_tokens.delete_for_user(user_id),
+        state.oauth_grants.delete_for_user(user_id),
+    );
+    refresh_tokens
+        .and(reset_tokens)
+        .and(oauth_grants)
+        .map_err(|e| {
+            tracing::error!(
+                error = %e,
+                user_id = %user_id,
+                "Effacement des documents de session en échec"
+            );
+            AppError::Internal
+        })?;
+    Ok(())
+}
+
+pub async fn clean_up_if_account_deleted(
+    state: &AppState,
+    user_id: ObjectId,
+) -> Result<bool, AppError> {
+    let account_exists = state.users.exists(user_id).await.map_err(|e| {
+        tracing::error!(error = %e, "Vérification de l'existence du compte en échec");
+        AppError::Internal
+    })?;
+    if account_exists {
+        return Ok(false);
+    }
+    delete_session_documents(state, user_id).await?;
+    tracing::warn!(
+        user_id = %user_id,
+        "Émission annulée : compte supprimé entre-temps, documents de session effacés"
+    );
+    Ok(true)
+}
+
 pub async fn revoke_family(state: &AppState, family_id: ObjectId) {
     if let Err(error) = state.refresh_tokens.revoke_family(family_id).await {
         tracing::error!(
