@@ -2,6 +2,7 @@ use crate::config::{PortalConfig, TokenConfig, portal_admits};
 use crate::domain::user::{User, deserialize_roles};
 use jsonwebtoken::errors::Error as JwtError;
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use mongodb::bson::oid::ObjectId;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -91,6 +92,24 @@ impl JwtService {
         self.encode(&claims)
     }
 
+    pub fn issue_for_portal(
+        &self,
+        user_id: ObjectId,
+        portal: &PortalConfig,
+        ttl: Duration,
+    ) -> Result<String, JwtError> {
+        let now = unix_now();
+        let claims = Claims::new(
+            user_id.to_hex(),
+            vec![portal.name.to_string()],
+            &self.issuer,
+            vec![self.self_audience.clone(), portal.audience.clone()],
+            now,
+            now + ttl.as_secs(),
+        );
+        self.encode(&claims)
+    }
+
     pub fn validate(&self, token: &str) -> Result<Claims, JwtError> {
         Ok(jsonwebtoken::decode::<Claims>(token, &self.decoding, &self.validation)?.claims)
     }
@@ -135,7 +154,6 @@ mod tests {
     use super::*;
     use jsonwebtoken::errors::ErrorKind as JwtErrorKind;
     use jsonwebtoken::{EncodingKey, Header};
-    use mongodb::bson::oid::ObjectId;
 
     const SECRET: &str = "un-secret-de-test-suffisamment-long!!!!!";
 
@@ -165,6 +183,7 @@ mod tests {
             name: name.into(),
             audience: audience.to_string(),
             open: false,
+            personal_data_path: None,
         })
         .collect()
     }

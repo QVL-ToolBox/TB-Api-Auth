@@ -1,5 +1,7 @@
 use crate::AUTH_VERSION;
 use crate::domain::role::Portal;
+use crate::domain::terms::DEFAULT_TERMS_VERSION;
+use crate::domain::user::User;
 use crate::services::mail::RESET_LINK_PLACEHOLDER;
 use crate::services::rate_limit::{RateLimitConfig, RateLimitRule};
 use crate::validation::{PASSWORD_MIN_CHARS, validate_password_strength};
@@ -12,12 +14,14 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::time::Duration;
 
+pub mod account;
 pub mod oauth;
 
 pub const MIN_JWT_SECRET_BYTES: usize = 32;
 pub const MIN_INTERNAL_API_SECRET_BYTES: usize = 32;
 pub const ENV_PREFIX_SEPARATOR: &str = "__";
 pub const PORTAL_HEADER_PREFIX: &str = "portail_";
+const MAX_TERMS_VERSION_CHARS: usize = 64;
 const MAIL_SECTION: &str = "mail";
 const PASSWORD_RESET_SECTION: &str = "password_reset";
 const MAIL_PASSWORD_KEY: &str = "mail.password";
@@ -80,6 +84,16 @@ pub enum ConfigError {
     },
     #[error("client OAuth déclaré plusieurs fois : {0}")]
     DuplicateOAuthClient(String),
+    #[error(
+        "personal_data_path du portail « {portal} » invalide : « {path} » (commence par un seul /, sans ?, #, %, \\, espace ni ..)"
+    )]
+    InvalidPersonalDataPath { portal: String, path: String },
+    #[error(
+        "le portail « {0} » déclare personal_data_path : account.gateway_url est alors obligatoire"
+    )]
+    MissingGatewayUrl(String),
+    #[error("le portail « {admin} » ne peut pas déclarer personal_data_path", admin = Portal::ADMIN)]
+    AdminPersonalDataPath,
 }
 
 impl From<figment::Error> for ConfigError {
@@ -105,6 +119,10 @@ pub struct Config {
     pub password_reset: Option<PasswordResetConfig>,
     #[serde(default)]
     pub oauth: Option<oauth::OAuthConfig>,
+    #[serde(default)]
+    pub terms: Option<TermsConfig>,
+    #[serde(default)]
+    pub account: Option<account::AccountConfig>,
 }
 
 impl Config {
@@ -132,6 +150,44 @@ impl Config {
     pub fn admits(&self, portal: &PortalConfig, roles: &[String]) -> bool {
         portal_admits(&self.portals, portal, roles)
     }
+
+    pub fn terms_version(&self) -> &str {
+        self.terms
+            .as_ref()
+            .map_or(DEFAULT_TERMS_VERSION, |terms| terms.version.as_str())
+    }
+
+    pub fn outdated_terms(&self, user: &User) -> bool {
+        self.terms
+            .as_ref()
+            .is_some_and(|terms| user.terms_version.as_deref() != Some(terms.version.as_str()))
+    }
+
+    pub fn other_services(&self) -> Vec<String> {
+        self.service_names(|_| true)
+    }
+
+    pub fn covered_services(&self) -> Vec<String> {
+        self.service_names(|portal| portal.personal_data_path.is_some())
+    }
+
+    pub fn uncovered_services(&self) -> Vec<String> {
+        self.service_names(|portal| portal.personal_data_path.is_none())
+    }
+
+    fn service_names(&self, selected: impl Fn(&PortalConfig) -> bool) -> Vec<String> {
+        self.portals
+            .iter()
+            .filter(|portal| !portal.name.is_admin() && selected(portal))
+            .map(|portal| portal.name.to_string())
+            .collect()
+    }
+
+    pub fn personal_data_url(&self, portal: &PortalConfig) -> Option<String> {
+        let gateway_url = self.account.as_ref()?.gateway_url.as_deref()?;
+        let path = portal.personal_data_path.as_deref()?;
+        Some(format!("{gateway_url}{path}"))
+    }
 }
 
 pub fn portal_admits(portals: &[PortalConfig], portal: &PortalConfig, roles: &[String]) -> bool {
@@ -154,6 +210,8 @@ pub struct PortalConfig {
     pub audience: String,
     #[serde(default)]
     pub open: bool,
+    #[serde(default)]
+    pub personal_data_path: Option<String>,
 }
 
 impl PortalConfig {
@@ -266,6 +324,11 @@ fn default_refresh_ttl_days() -> u64 {
 pub struct RegistrationConfig {
     #[serde(default)]
     pub default_roles: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TermsConfig {
+    pub version: String,
 }
 
 #[derive(Clone)]
@@ -391,7 +454,26 @@ fn validate_config(config: &Config) -> Result<(), ConfigError> {
     validate_cookie_prefix(&config.token.cookie_prefix)?;
     validate_portals(&config.portals)?;
     validate_audiences(config)?;
-    validate_registration(&config.registration)
+    validate_registration(&config.registration)?;
+    validate_terms(config.terms.as_ref())?;
+    account::validate(config.account.as_ref(), &config.portals)
+}
+
+fn validate_terms(terms: Option<&TermsConfig>) -> Result<(), ConfigError> {
+    match terms {
+        Some(terms) if !is_valid_terms_version(&terms.version) => Err(ConfigError::InvalidValue(
+            "terms.version",
+            terms.version.clone(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+fn is_valid_terms_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.trim() == version
+        && version.chars().count() <= MAX_TERMS_VERSION_CHARS
+        && !version.chars().any(char::is_control)
 }
 
 fn validate_cookie_prefix(cookie_prefix: &str) -> Result<(), ConfigError> {

@@ -31,6 +31,11 @@ pub enum AppError {
     )]
     TermsVersionMismatch,
 
+    #[error(
+        "les conditions générales d'utilisation ont changé : leur acceptation est requise pour se connecter"
+    )]
+    TermsUpdateRequired,
+
     #[error("compte en attente de validation par un administrateur")]
     AccountPending,
 
@@ -45,6 +50,14 @@ pub enum AppError {
 
     #[error("opération impossible sur votre propre compte")]
     SelfModification,
+
+    #[error("mot de passe incorrect")]
+    InvalidPassword,
+
+    #[error(
+        "suppression inachevée : le compte est conservé, mais certaines applications ont peut-être déjà effacé leurs données. Recommencez la suppression pour la terminer"
+    )]
+    ErasureIncomplete,
 
     #[error("trop de requêtes, réessayez plus tard")]
     TooManyRequests { retry_after_secs: u64 },
@@ -80,12 +93,15 @@ impl IntoResponse for AppError {
             AppError::TermsVersionMismatch => {
                 (StatusCode::UNPROCESSABLE_ENTITY, "terms_version_mismatch")
             }
+            AppError::TermsUpdateRequired => (StatusCode::FORBIDDEN, "terms_update_required"),
             AppError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             AppError::AccountPending => (StatusCode::FORBIDDEN, "account_pending"),
             AppError::AccountDisabled => (StatusCode::FORBIDDEN, "account_disabled"),
             AppError::DeviceNotAllowed => (StatusCode::FORBIDDEN, "device_not_allowed"),
             AppError::LastAdmin => (StatusCode::CONFLICT, "last_admin"),
             AppError::SelfModification => (StatusCode::CONFLICT, "self_modification"),
+            AppError::InvalidPassword => (StatusCode::FORBIDDEN, "invalid_password"),
+            AppError::ErasureIncomplete => (StatusCode::BAD_GATEWAY, "erasure_incomplete"),
             AppError::TooManyRequests { .. } => {
                 (StatusCode::TOO_MANY_REQUESTS, "too_many_requests")
             }

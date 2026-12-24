@@ -24,6 +24,7 @@ pour la Gateway (voir [Accès de `/validate`](#accès-de-validate)), `GET /porta
 - [Portails](#portails)
 - [Jetons](#jetons)
 - [Clients natifs (OAuth)](#clients-natifs-oauth)
+- [Données personnelles](#données-personnelles)
 - [Variables d'environnement](#variables-denvironnement)
 - [Administrateur initial](#administrateur-initial)
 - [API d'administration](#api-dadministration)
@@ -37,7 +38,7 @@ pour la Gateway (voir [Accès de `/validate`](#accès-de-validate)), `GET /porta
 
 ```toml
 [dependencies]
-auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.10.2" }
+auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.11.0" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -72,7 +73,7 @@ du répertoire courant.
 | Symbole | Rôle |
 |---|---|
 | `pub async fn run(config_path: &str, version: &str) -> Result<(), RunError>` | Charge `.env` s'il existe, lit et valide `config_path`, installe le logger JSON (sauf si un subscriber global existe déjà), se connecte à MongoDB, crée les index, initialise les rôles portail et l'administrateur, puis sert sur `<server.host>:<server.port>` jusqu'à SIGINT (Ctrl+C) ou SIGTERM. L'arrêt est propre : les requêtes en cours se terminent et `run` renvoie `Ok(())`. Ne fait jamais `process::exit`. `version` est la version du service, renvoyée par `/ping` et `/health`. |
-| `RunError` | `#[non_exhaustive]`. Variantes : `Config`, `Mail`, `Database`, `Indexes`, `PortalRoles`, `PortalRoleNameTaken`, `AdminSeed`, `PasswordChecker`, `Bind`, `Serve`. Le `Display` est en français et ne contient aucun secret. |
+| `RunError` | `#[non_exhaustive]`. Variantes : `Config`, `Mail`, `Database`, `Indexes`, `PortalRoles`, `PortalRoleNameTaken`, `TermsAcceptances`, `AdminSeed`, `PasswordChecker`, `Bind`, `Serve`. Le `Display` est en français et ne contient aucun secret. |
 | `ConfigError`, `DatabaseError`, `AdminSeedError` | `#[non_exhaustive]`. Erreurs portées par les variantes de `RunError`. |
 | `MailError` | Ré-export de `missive::MailError`, porté par `RunError::Mail`. |
 
@@ -122,6 +123,8 @@ Ces valeurs sont facultatives. Leurs défauts sont génériques :
 | `token.refresh_ttl_days` | `7` |
 | `token.cookie_domain` | absent |
 | `registration.default_roles` | `[]`. Le rôle `admin` y est refusé au démarrage. |
+| `terms.version` | section absente (voir [Version des CGU](#version-des-cgu-facultatif)) |
+| `account.gateway_url` | absent (voir [Données personnelles](#données-personnelles)) |
 
 ### Mode dev et mode prod
 
@@ -167,6 +170,43 @@ body = "Hello,\n\nOpen this link within {ttl_minutes} minutes:\n{url}\n"
 invalide (hôte vide, expéditeur illisible, identifiants partiels), le démarrage échoue avec
 `RunError::Mail`, avant la connexion à MongoDB.
 
+### Version des CGU (facultatif)
+
+```toml
+[terms]
+version = "v2"
+```
+
+- **Sans cette section** : l'inscription exige `v1`, rien n'est contrôlé à la connexion ni au rafraîchissement.
+- **Avec cette section** : `version` est exigée à l'inscription, à la connexion et au rafraîchissement.
+
+`version` est comparée à l'identique à la connexion : ` v2` est refusée. Seule l'inscription tolère des espaces
+autour de la valeur reçue. Le démarrage la refuse si elle est vide, entourée d'espaces, longue de
+plus de 64 caractères ou si elle contient un caractère de contrôle. Surcharge : `APP__TERMS__VERSION=v2`. Une
+valeur purement numérique se met entre guillemets dans la variable, sinon elle est lue comme un nombre et
+refusée.
+
+`POST /login` reçoit alors un champ facultatif `accepted_terms_version`. Avec un mot de passe correct :
+
+| Cas | Réponse |
+|---|---|
+| Compte en attente ou désactivé | 403 `account_pending` ou `account_disabled`, aucune acceptation enregistrée |
+| Version à jour | 200, champ ignoré |
+| Version périmée ou jamais acceptée, champ absent ou vide | 403 `terms_update_required`, aucun cookie |
+| Version périmée ou jamais acceptée, champ égal à `terms.version` | acceptation enregistrée, puis 200 |
+| Version périmée ou jamais acceptée, autre valeur | 422 `terms_version_mismatch`, aucun cookie |
+| Version exigée envoyée depuis un appareil inconnu, compte restreint | 403 `device_not_allowed`, aucune acceptation enregistrée |
+
+Un mot de passe faux reçoit toujours 401, sans rien dire des CGU. Chaque appel compte dans le quota de
+connexion : accepter en consomme deux.
+
+Un rafraîchissement avec des CGU périmées révoque la famille et répond 401 (`invalid_grant` sur
+`/v1/oauth/token`, échange de code compris). Un access token déjà émis reste valable jusqu'à son expiration.
+
+**Ordre de déploiement** : d'abord le portail qui affiche et envoie la nouvelle version, ensuite `[terms]` sur
+l'API. Dans l'autre ordre, plus personne ne se connecte. Entre les deux, les inscriptions sont refusées
+(versions différentes). Retour arrière : retirer `[terms]` et remettre le portail sur `v1`.
+
 Le fichier `config.example.toml` est une configuration neutre et commentée : deux portails (`admin`,
 `home` en `open`), un mail local vers Mailpit (`127.0.0.1:1025`) et un front sur `localhost:5173`.
 `project.name`, `token.issuer` et `token.audience` sont indépendants, même si `issuer` et `audience` ont la
@@ -187,6 +227,7 @@ audience = "app-api-billing"
 | `name` | Nom du portail, en minuscules, chiffres, `_` et `-`. C'est aussi le nom du rôle portail créé au démarrage. L'en-tête `X-Portal` attendu par `/validate` est `portail_<name>`. |
 | `audience` | Valeur ajoutée au claim `aud` des utilisateurs qui ont le rôle `<name>`. `/validate` l'exige pour ce portail (voir [Jetons](#jetons)). |
 | `open` | Facultatif, `false` par défaut. Un portail `open` admet tout utilisateur qui a au moins un rôle portail configuré (un rôle dont le nom est celui d'une entrée `[[portals]]`), et son audience est ajoutée au claim `aud` de cet utilisateur. Les rôles sub et les rôles d'un portail retiré de la configuration n'ouvrent pas un portail `open`. Un portail d'accueil commun (`home` dans `config.example.toml`) se déclare typiquement `open = true`. |
+| `personal_data_path` | Facultatif, refusé sur `admin`. Chemin public appelé en `DELETE` à la suppression d'un compte (voir [Données personnelles](#données-personnelles)). |
 
 Le démarrage est refusé (`RunError::Config`) si aucun portail ne s'appelle `admin`, si le portail `admin`
 est `open` (`OpenAdminPortal`), si un nom de portail est déclaré deux fois, ou si une audience est
@@ -319,7 +360,7 @@ redirect_uris = ["com.example.app:/oauth/callback"]
 
 | Route | Rôle |
 |---|---|
-| `GET /v1/oauth/authorize` | Ouverte dans le navigateur. Exige la session web (cookies d'accès et de rafraîchissement, lus sans rotation) ; sinon 302 vers `login_url?redirect=…`. Valide client, URI, PKCE S256 et `state`, puis affiche la page de confirmation. |
+| `GET /v1/oauth/authorize` | Ouverte dans le navigateur. Exige la session web (cookies d'accès et de rafraîchissement, lus sans rotation) et, avec `[terms]`, des CGU à jour ; sinon 302 vers `login_url?redirect=…`. La page de connexion doit alors afficher le formulaire même si une session existe : une redirection automatique créerait une boucle. Valide client, URI, PKCE S256 et `state`, puis affiche la page de confirmation. |
 | `POST /v1/oauth/authorize` | Confirmation `allow` / `deny` (formulaire). Contrôle d'`Origin`, quota par IP. Un compte non actif reçoit `access_denied`. `allow` redirige vers `redirect_uri?code=…&state=…` (code valable 60 s). |
 | `POST /v1/oauth/token` | Corps JSON. `grant_type=authorization_code` (`client_id`, `redirect_uri`, `code`, `code_verifier`, `device_secret` facultatif) ou `grant_type=refresh_token` (`client_id`, `refresh_token`, `device_secret` obligatoire). Réponse : `access_token`, `token_type`, `expires_in`, `refresh_token`, `device_id`, et `device_secret` seulement quand l'appareil vient d'être créé. |
 | `POST /v1/oauth/revoke` | Corps JSON `{client_id, refresh_token}` : révoque la famille si le jeton appartient au client. Toujours 200 `{"message":"Déconnecté."}`, sauf `client_id` inconnu (400 `invalid_client`) et quota dépassé (429, même quota que `/oauth/token`). |
@@ -361,6 +402,68 @@ Limite connue : la démonstration de bout en bout appelle l'API directement, ave
 parcours réel portail → Gateway → API (en-têtes `Referrer-Policy` et CSP reçus par le navigateur, retour
 après `/login`) n'a pas encore été éprouvé avec un vrai navigateur : à vérifier à la première activation.
 
+## Données personnelles
+
+L'utilisateur connecté exporte ou supprime son compte. Les deux routes existent aussi sous `/v1` et prennent
+le corps `{ "password": "..." }`.
+
+| Route | Réponse |
+|---|---|
+| `POST /me/export` | 200, fichier `account-export.json`, `Cache-Control: no-store` : `exported_at`, `service`, `profile`, `terms_acceptances`, `devices`, `logins`, `other_services` (applications dont les données s'exportent ailleurs). Jamais de hash, d'empreinte d'appareil ni de jeton. |
+| `POST /me/delete` | 200 `{ "erased_services", "uncovered_services" }`, et les trois cookies sont expirés. |
+
+| Erreur | Code |
+|---|---|
+| Corps invalide ou mot de passe vide | 400 `bad_request` |
+| Session absente ou expirée, compte déjà supprimé | 401 `unauthorized` |
+| Mot de passe faux, ou compte sans mot de passe | 403 `invalid_password` |
+| Compte non actif | 403 `account_pending` ou `account_disabled` |
+| Dernier admin actif (suppression) | 409 `last_admin`, aucune donnée touchée (sauf promotion en cours de suppression, voir plus bas) |
+| Trop d'essais (par utilisateur, commun aux deux routes) | 429 `too_many_requests`, avec `Retry-After` |
+| Une application n'a pas confirmé (suppression) | 502 `erasure_incomplete`, compte conservé ; certaines applications ont peut-être déjà effacé leurs données, il faut recommencer |
+
+### Effacement dans les applications
+
+```toml
+[account]
+gateway_url = "http://gateway.example.internal:8000"
+
+[[portals]]
+name = "billing"
+audience = "app-api-billing"
+personal_data_path = "/api/billing/me"
+```
+
+- `gateway_url` : origine en `http` ou `https`, hôte en minuscules, sans chemin ni `/` final. Surcharge :
+  `APP__ACCOUNT__GATEWAY_URL`. Obligatoire dès qu'un portail déclare `personal_data_path`.
+- `personal_data_path` : commence par un seul `/`, sans `?`, `#`, `%`, `\`, espace ni `..`.
+- Sans `personal_data_path`, une application figure dans `uncovered_services` et la suppression est
+  journalisée en `WARN`. Le portail `admin` n'y figure jamais.
+
+La suppression se déroule dans cet ordre : contrôle du dernier admin, `DELETE` de toutes les applications en
+parallèle, connexions, compte, sessions. Chaque appel porte un jeton de 60 s au nom de l'utilisateur, limité au
+rôle et à l'audience du portail, dure 10 s au plus et ne suit aucune redirection. Seul un 2xx vaut
+confirmation. Après un échec, l'utilisateur recommence : `DELETE /me` doit donc répondre 204 même s'il n'y a plus
+rien à effacer.
+
+Ce jeton contient aussi `token.audience`, exigée par `/validate` : l'API d'authentification l'accepte donc au nom
+de l'utilisateur (`/me` par exemple) pendant ces 60 s, plus la tolérance de 60 s sur `exp`. Une application qui
+le reçoit ne doit ni le conserver ni le journaliser.
+
+La suppression continue si le client ou la Gateway coupe la connexion : son résultat est alors dans les journaux.
+Un arrêt du service peut encore l'interrompre ; il suffit de la recommencer.
+
+**À savoir avant d'activer une application** : une route absente ou un chemin erroné répond 404, donc
+bloque toute suppression de compte (502 `erasure_incomplete`). Ne déclarer `personal_data_path` qu'une fois la route déployée. Le
+délai de la Gateway sur `/api/auth` et sur les routes d'administration doit dépasser 10 s (15 s conseillées).
+
+Limites connues : un access token déjà émis reste valable jusqu'à son expiration, et une application peut
+recréer un profil vide pendant ce temps. La suppression d'un admin actif garde le verrou des retraits d'accès
+pendant les appels : une application lente retarde alors les autres retraits et suppressions. Pour tout autre
+compte, le verrou n'est pris qu'après les appels, le temps de revérifier le dernier admin et de supprimer. Si ce
+compte est devenu entre-temps le seul admin actif, la réponse est 409 `last_admin` alors que les applications ont
+déjà effacé ses données. Si `ADMIN_EMAIL` est encore défini, le redémarrage recrée cet admin.
+
 ## Variables d'environnement
 
 | Variable | Obligatoire | Rôle |
@@ -372,7 +475,7 @@ après `/login`) n'a pas encore été éprouvé avec un vrai navigateur : à vé
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | non ; si présent, `ADMIN_PASSWORD` suit la politique des mots de passe utilisateurs | Administrateur initial (voir [Administrateur initial](#administrateur-initial)) |
 | `PORT`, `JWT_ISSUER` | non | Surcharges appliquées après la lecture du fichier |
 | `AUTH_TRUSTED_PROXIES` | non | IP ou CIDR séparés par des virgules (défaut `127.0.0.1,::1`). Derrière la Gateway, son IP doit y figurer : sinon tous les quotas se partagent l'IP de la Gateway. |
-| `AUTH_RATE_LIMIT_{LOGIN,FORGOT,REFRESH}_{MAX,WINDOW_SECS}` | non | Quotas (défauts 5/300 s, 3/900 s, 30/60 s) |
+| `AUTH_RATE_LIMIT_{LOGIN,FORGOT,REFRESH}_{MAX,WINDOW_SECS}` | non | Quotas (défauts 5/300 s, 3/900 s, 30/60 s). Les valeurs `LOGIN` règlent aussi le quota séparé de `/me/export` et `/me/delete`, par utilisateur. |
 | `AUTH_RATE_LIMIT_TOKEN_{MAX,WINDOW_SECS}` | non | Défaut 30/60 s. Règle deux limiteurs distincts : `POST /v1/oauth/token` et `POST /v1/oauth/revoke` partagent le premier (clé IP résolue + `client_id` déclaré ; tous les `client_id` inconnus d'une IP partagent un même seau), `POST /v1/oauth/authorize` a le second (clé IP résolue). |
 
 ## Administrateur initial
@@ -406,6 +509,11 @@ rôles sans `admin`. Deux gardes s'appliquent avant toute écriture et toute ré
 | Le retrait laisserait aucun admin `active` | 409 `last_admin` |
 | Cible inconnue | 404 `not_found` |
 
+`DELETE /users/{id}` efface le compte comme `POST /me/delete` (voir
+[Données personnelles](#données-personnelles)) : 204, ou 502 `erasure_incomplete` si une application n'a pas
+confirmé. Le compte est alors conservé, mais certaines applications ont peut-être déjà effacé leurs données : il
+faut recommencer la suppression.
+
 Seuls les comptes `active` comptent comme administrateurs. Les retraits d'accès passent l'un après
 l'autre, sous un mutex en mémoire. Deux retraits simultanés ne peuvent donc pas supprimer chacun l'un
 des deux derniers admins. Cette garantie suppose une seule instance d'Auth par projet.
@@ -416,13 +524,13 @@ La base est celle que nomme `MONGO_URI`.
 
 | Collection | Contenu |
 |---|---|
-| `users` | Comptes. Index unique sur `email`. Champ facultatif `sessions_revoked_at`, daté par chaque révocation globale des sessions. |
+| `users` | Comptes. Index unique sur `email`. Champ facultatif `sessions_revoked_at`, daté par chaque révocation globale des sessions. `terms_version` et `terms_accepted_at` portent la dernière acceptation des CGU ; `terms_acceptances` (facultatif) en garde l'historique, `[{ version, accepted_at }]`. Avec `[terms]`, le démarrage y reprend la dernière acceptation des comptes qui n'ont pas encore d'historique. |
 | `roles` | Catalogue des rôles. Index unique sur `name`. |
 | `refresh_tokens` | Familles de refresh tokens (empreinte seule). Index TTL `expires_at` et index sur `token_hash`, `family_id`, `user_id`. Champs facultatifs `client_id`, `device_id`, `family_expires_at` pour les familles natives : absents des jetons web (jamais écrits `null`). Partout, un jeton est web quand `client_id` est absent ou `null`. |
 | `revoked_families` | Marqueurs de familles révoquées (`family_id`, `revoked_at`). Index unique `family_id`, index TTL de 180 jours sur `revoked_at`. Créés au démarrage, avec ou sans `[oauth]`. |
 | `oauth_grants` | Demandes d'autorisation native puis codes (empreintes `request_hash` et `code_hash` seules, jamais les valeurs). Index TTL `expires_at`, index unique `request_hash`, index unique creux `code_hash`, index `(user_id, client_id)`. Créés seulement si `[oauth]` est présente. |
 | `password_reset_tokens` | Jetons de reset (empreinte seule). Index TTL et index unique `token_hash`. |
-| `login_events` | Événements de connexion. Index `created_at`. |
+| `login_events` | Événements de connexion, effacés avec le compte. Index `created_at` et index `(user_id, created_at décroissant)`. |
 | `settings` | Document `global` (`registration_enabled`). |
 
 ## Développement
@@ -555,3 +663,11 @@ Les tests du mail de réinitialisation passent par un faux serveur SMTP local (`
   même milliseconde). Deux rafraîchissements simultanés du même jeton peuvent être refusés tous les deux,
   l'utilisateur se reconnecte. Les dates comparées viennent de l'horloge d'Auth : une instance par projet,
   ou des horloges synchronisées. Le risque accepté le 2026-12-14 (#301) pour la rotation en vol est levé.
+- 2026-12-23 (#438) : la version des CGU vient de la section facultative `[terms]`. Des CGU périmées bloquent
+  aussi le rafraîchissement, sinon une session active ne repasserait jamais par la connexion. L'acceptation
+  passe par `POST /login`, sans jeton intermédiaire. La reprise de l'historique ne tourne qu'avec `[terms]` :
+  sans elle, une montée de version n'écrit rien sur les comptes existants.
+- 2026-12-23 (#439) : la suppression d'un compte efface d'abord les applications, à travers la Gateway, puis le
+  compte. Une application qui ne confirme pas bloque la suppression et l'utilisateur réessaie : ni file, ni tâche
+  de reprise, ni donnée orpheline. `personal_data_path` est refusé sur `admin`, car le jeton d'effacement
+  porterait alors le rôle `admin`.

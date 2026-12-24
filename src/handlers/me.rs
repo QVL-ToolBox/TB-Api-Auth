@@ -92,7 +92,7 @@ pub async fn delete_device(
     Ok(Json(profile(user)))
 }
 
-async fn load_user(state: &AppState, sub: &str) -> Result<User, AppError> {
+pub async fn load_user(state: &AppState, sub: &str) -> Result<User, AppError> {
     let id = parse_user_id(sub)?;
     state
         .users
@@ -134,6 +134,6 @@ pub fn profile(user: User) -> MeResponse {
     }
 }
 
-fn horodatage(date: mongodb::bson::DateTime) -> String {
+pub fn horodatage(date: mongodb::bson::DateTime) -> String {
     date.try_to_rfc3339_string().unwrap_or_default()
 }

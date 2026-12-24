@@ -1,6 +1,6 @@
 mod common;
 
-use auth::testing::{CURRENT_TERMS_VERSION, router};
+use auth::testing::{DEFAULT_TERMS_VERSION, router};
 use axum::http::StatusCode;
 use common::*;
 use mongodb::bson::{DateTime, Document, doc};
@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 fn register_body(name: &str, email: &str) -> String {
     format!(
-        r#"{{"name": "{name}", "email": "{email}", "password": "{PASSWORD}", "accepted_terms_version": "{CURRENT_TERMS_VERSION}"}}"#
+        r#"{{"name": "{name}", "email": "{email}", "password": "{PASSWORD}", "accepted_terms_version": "{DEFAULT_TERMS_VERSION}"}}"#
     )
 }
 
@@ -55,7 +55,7 @@ async fn roles_du_body_ignores() {
         router(state.clone()),
         "/register",
         &format!(
-            r#"{{"name": "Pirate", "email": "pirate@test.fr", "password": "{PASSWORD}", "roles": {{"portail": "admin"}}, "is_super_admin": true, "accepted_terms_version": "{CURRENT_TERMS_VERSION}"}}"#
+            r#"{{"name": "Pirate", "email": "pirate@test.fr", "password": "{PASSWORD}", "roles": {{"portail": "admin"}}, "is_super_admin": true, "accepted_terms_version": "{DEFAULT_TERMS_VERSION}"}}"#
         ),
         &[],
     )
@@ -100,19 +100,19 @@ async fn payloads_invalides_400() {
 
     for body in [
         format!(
-            r#"{{"name": "X", "email": "pas-un-email", "password": "Motdepasse1!", "accepted_terms_version": "{CURRENT_TERMS_VERSION}"}}"#
+            r#"{{"name": "X", "email": "pas-un-email", "password": "Motdepasse1!", "accepted_terms_version": "{DEFAULT_TERMS_VERSION}"}}"#
         ),
         format!(
-            r#"{{"name": "X", "email": "ok@test.fr", "password": "court", "accepted_terms_version": "{CURRENT_TERMS_VERSION}"}}"#
+            r#"{{"name": "X", "email": "ok@test.fr", "password": "court", "accepted_terms_version": "{DEFAULT_TERMS_VERSION}"}}"#
         ),
         format!(
-            r#"{{"name": "X", "email": "ok@test.fr", "accepted_terms_version": "{CURRENT_TERMS_VERSION}"}}"#
+            r#"{{"name": "X", "email": "ok@test.fr", "accepted_terms_version": "{DEFAULT_TERMS_VERSION}"}}"#
         ),
         format!(
-            r#"{{"email": "ok@test.fr", "password": "Motdepasse1!", "accepted_terms_version": "{CURRENT_TERMS_VERSION}"}}"#
+            r#"{{"email": "ok@test.fr", "password": "Motdepasse1!", "accepted_terms_version": "{DEFAULT_TERMS_VERSION}"}}"#
         ),
         format!(
-            r#"{{"name": "  ", "email": "ok2@test.fr", "password": "Motdepasse1!", "accepted_terms_version": "{CURRENT_TERMS_VERSION}"}}"#
+            r#"{{"name": "  ", "email": "ok2@test.fr", "password": "Motdepasse1!", "accepted_terms_version": "{DEFAULT_TERMS_VERSION}"}}"#
         ),
         "pas du json".to_string(),
     ] {
@@ -242,7 +242,7 @@ async fn inscription_valide_persiste_version_et_horodatage() {
         .await
         .unwrap()
         .expect("utilisateur en base");
-    assert_eq!(stored.terms_version.as_deref(), Some(CURRENT_TERMS_VERSION));
+    assert_eq!(stored.terms_version.as_deref(), Some(DEFAULT_TERMS_VERSION));
     let accepted_at = stored
         .terms_accepted_at
         .expect("horodatage d'acceptation persisté");
@@ -258,7 +258,7 @@ async fn horodatage_fourni_par_le_client_est_ignore() {
     let before = DateTime::now().timestamp_millis();
 
     let body = format!(
-        r#"{{"name": "Menteur", "email": "menteur@test.fr", "password": "{PASSWORD}", "accepted_terms_version": "{CURRENT_TERMS_VERSION}", "terms_accepted_at": "2000-01-01T00:00:00Z"}}"#
+        r#"{{"name": "Menteur", "email": "menteur@test.fr", "password": "{PASSWORD}", "accepted_terms_version": "{DEFAULT_TERMS_VERSION}", "terms_accepted_at": "2000-01-01T00:00:00Z"}}"#
     );
     let response = post_json(router(state.clone()), "/register", &body, &[]).await;
     assert_eq!(response.status, StatusCode::CREATED);
@@ -309,7 +309,7 @@ async fn user_legacy_sans_champs_cgu_reste_lisible() {
 
 #[tokio::test]
 async fn seule_la_version_courante_est_acceptee() {
-    assert_eq!(CURRENT_TERMS_VERSION, "v1");
+    assert_eq!(DEFAULT_TERMS_VERSION, "v1");
 
     let db = test_db().await;
     let state = test_state(&db).await;

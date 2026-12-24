@@ -15,7 +15,7 @@ const REFRESH_IDLE_DAYS: RangeInclusive<u64> = 1..=90;
 const FAMILY_MAX_DAYS: RangeInclusive<u64> = 1..=180;
 const SECONDS_PER_DAY: u64 = 24 * 3600;
 const FORBIDDEN_LOGIN_URL_CHARACTERS: [char; 3] = ['?', '#', '@'];
-const FORBIDDEN_AUTHORIZE_PATH_CHARACTERS: [char; 4] = ['?', '#', '%', '\\'];
+const FORBIDDEN_PATH_CHARACTERS: [char; 4] = ['?', '#', '%', '\\'];
 const FORBIDDEN_REDIRECT_URI_CHARACTERS: [char; 10] =
     ['*', '?', '#', '%', '\\', '@', ';', ',', '\'', '"'];
 
@@ -99,7 +99,7 @@ pub fn validate(oauth: Option<&OAuthConfig>, environment: Environment) -> Result
         &oauth.login_url,
     )?;
     ensure(
-        is_valid_authorize_path(&oauth.authorize_path),
+        is_plain_absolute_path(&oauth.authorize_path),
         "oauth.authorize_path",
         &oauth.authorize_path,
     )?;
@@ -149,7 +149,7 @@ fn has_default_port(scheme: &str, authority: &str) -> bool {
         .is_some_and(|(_, port)| port.parse::<u16>() == Ok(default_port))
 }
 
-fn is_valid_authority(authority: &str) -> bool {
+pub(super) fn is_valid_authority(authority: &str) -> bool {
     match authority.split_once(':') {
         Some((host, port)) => is_valid_host(host) && is_valid_port(port),
         None => is_valid_host(authority),
@@ -167,12 +167,12 @@ fn is_valid_port(port: &str) -> bool {
     !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) && port.parse::<u16>().is_ok()
 }
 
-fn is_valid_authorize_path(path: &str) -> bool {
+pub(super) fn is_plain_absolute_path(path: &str) -> bool {
     path.starts_with('/')
         && !path.starts_with(AUTHORITY_MARKER)
         && path
             .chars()
-            .all(|c| c.is_ascii_graphic() && !FORBIDDEN_AUTHORIZE_PATH_CHARACTERS.contains(&c))
+            .all(|c| c.is_ascii_graphic() && !FORBIDDEN_PATH_CHARACTERS.contains(&c))
 }
 
 fn validate_lifetimes(oauth: &OAuthConfig) -> Result<(), ConfigError> {

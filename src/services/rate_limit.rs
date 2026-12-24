@@ -55,6 +55,7 @@ pub struct RateLimiters {
     pub refresh: RateLimitPolicy,
     pub oauth_confirmation: RateLimitPolicy,
     pub oauth_token: RateLimitPolicy,
+    pub personal_data: RateLimitPolicy,
 }
 
 impl RateLimiters {
@@ -65,6 +66,7 @@ impl RateLimiters {
             refresh: RateLimitPolicy::new(config.refresh.max, config.refresh.window),
             oauth_confirmation: RateLimitPolicy::new(config.token.max, config.token.window),
             oauth_token: RateLimitPolicy::new(config.token.max, config.token.window),
+            personal_data: RateLimitPolicy::new(config.login.max, config.login.window),
         }
     }
 
@@ -74,6 +76,7 @@ impl RateLimiters {
         self.refresh.cleanup();
         self.oauth_confirmation.cleanup();
         self.oauth_token.cleanup();
+        self.personal_data.cleanup();
     }
 }
 

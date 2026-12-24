@@ -1,8 +1,10 @@
-use crate::domain::user::{AccountStatus, User};
+use crate::domain::user::AccountStatus;
 use crate::error::AppError;
 use crate::handlers::me::{MeResponse, profile};
-use crate::middleware::auth::{ADMIN_ROLE, PortalAdmin};
+use crate::middleware::auth::PortalAdmin;
 use crate::repository::users::RepositoryError;
+use crate::services::account_erasure::erase_account;
+use crate::services::admin_guard::{find_target, grants_admin, withdraw_admin_access};
 use crate::services::jwt::Claims;
 use crate::services::password;
 use crate::services::revocation::{self, revoke_all_sessions};
@@ -326,8 +328,8 @@ pub async fn delete_user(
 ) -> Result<StatusCode, AppError> {
     let user_id = parse_target_id(&id)?;
     ensure_not_self(&admin, user_id)?;
-    withdraw_admin_access(&state, user_id, || delete_account(&state, user_id)).await?;
-    revoke_all_sessions(&state, user_id).await;
+    tracing::info!(admin_id = %admin.sub, target_id = %user_id, "Admin : suppression demandée");
+    erase_account(&state, user_id).await?;
 
     tracing::info!(admin_id = %admin.sub, target_id = %user_id, "Admin : compte supprimé");
     Ok(StatusCode::NO_CONTENT)
@@ -380,67 +382,14 @@ fn parse_target_id(id: &str) -> Result<ObjectId, AppError> {
     ObjectId::parse_str(id).map_err(|_| AppError::NotFound("utilisateur inconnu"))
 }
 
-async fn find_target(state: &AppState, user_id: ObjectId) -> Result<User, AppError> {
-    state
-        .users
-        .find_by_id(user_id)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "Lecture utilisateur en échec");
-            AppError::Internal
-        })?
-        .ok_or(AppError::NotFound("utilisateur inconnu"))
-}
-
 async fn load_profile(state: &AppState, user_id: ObjectId) -> Result<Json<MeResponse>, AppError> {
     let user = find_target(state, user_id).await?;
     Ok(Json(profile(user)))
 }
 
-fn grants_admin(roles: &[String]) -> bool {
-    roles.iter().any(|role| role == ADMIN_ROLE)
-}
-
-fn is_active_admin(user: &User) -> bool {
-    user.status == AccountStatus::Active && grants_admin(&user.roles)
-}
-
 fn ensure_not_self(admin: &Claims, target_id: ObjectId) -> Result<(), AppError> {
     if admin.sub == target_id.to_hex() {
         return Err(AppError::SelfModification);
-    }
-    Ok(())
-}
-
-async fn withdraw_admin_access<F, Fut>(
-    state: &AppState,
-    target_id: ObjectId,
-    withdraw: F,
-) -> Result<(), AppError>
-where
-    F: FnOnce() -> Fut,
-    Fut: Future<Output = Result<(), AppError>>,
-{
-    let _guard = state.users.lock_admin_withdrawals().await;
-    ensure_not_last_admin(state, target_id).await?;
-    withdraw().await
-}
-
-async fn ensure_not_last_admin(state: &AppState, target_id: ObjectId) -> Result<(), AppError> {
-    let target = find_target(state, target_id).await?;
-    if !is_active_admin(&target) {
-        return Ok(());
-    }
-    let other_active_admins = state
-        .users
-        .count_other_active_with_role(ADMIN_ROLE, target_id)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "Comptage des administrateurs actifs en échec");
-            AppError::Internal
-        })?;
-    if other_active_admins == 0 {
-        return Err(AppError::LastAdmin);
     }
     Ok(())
 }
@@ -475,14 +424,6 @@ async fn change_status(
             AppError::Internal
         })?;
     require_found(updated)
-}
-
-async fn delete_account(state: &AppState, user_id: ObjectId) -> Result<(), AppError> {
-    let deleted = state.users.delete(user_id).await.map_err(|e| {
-        tracing::error!(error = %e, "Suppression du compte en échec");
-        AppError::Internal
-    })?;
-    require_found(deleted)
 }
 
 fn require_found(found: bool) -> Result<(), AppError> {

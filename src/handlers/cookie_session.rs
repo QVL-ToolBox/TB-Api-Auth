@@ -108,20 +108,26 @@ pub async fn logout(State(state): State<AppState>, headers: HeaderMap) -> impl I
         revoke_family_of(&state, &token, Transport::Web).await;
     }
 
+    let expired = expired_cookies(
+        &state,
+        [
+            token_config.access_cookie_name(),
+            token_config.refresh_cookie_name(),
+        ],
+    );
+    (expired, Json(json!({ "message": SIGNED_OUT_MESSAGE })))
+}
+
+pub fn expired_cookies<const N: usize>(
+    state: &AppState,
+    names: [String; N],
+) -> AppendHeaders<[(header::HeaderName, String); N]> {
     let cookie_secure = state.settings.config.cookie_secure_effective();
-    let cookie_domain = token_config.cookie_domain.as_deref();
-    let expire = |name: String| cookie::build(&name, "", 0, cookie_secure, cookie_domain);
-    (
-        AppendHeaders([
-            (
-                header::SET_COOKIE,
-                expire(token_config.access_cookie_name()),
-            ),
-            (
-                header::SET_COOKIE,
-                expire(token_config.refresh_cookie_name()),
-            ),
-        ]),
-        Json(json!({ "message": SIGNED_OUT_MESSAGE })),
-    )
+    let cookie_domain = state.settings.config.token.cookie_domain.as_deref();
+    AppendHeaders(names.map(|name| {
+        (
+            header::SET_COOKIE,
+            cookie::build(&name, "", 0, cookie_secure, cookie_domain),
+        )
+    }))
 }

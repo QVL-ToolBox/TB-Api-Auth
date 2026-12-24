@@ -128,6 +128,7 @@ pub async fn open_session(
     client: Client<'_>,
 ) -> Result<IssuedSession, AppError> {
     ensure_account_active(state, user, origin).await?;
+    ensure_terms_current(state, user, origin).await?;
 
     let binding = match origin {
         Origin::Login => SessionBinding {
@@ -277,7 +278,36 @@ async fn ensure_account_active(
     Err(refusal)
 }
 
-fn refusal_for_status(status: AccountStatus) -> Option<AppError> {
+async fn ensure_terms_current(
+    state: &AppState,
+    user: &User,
+    origin: Origin<'_>,
+) -> Result<(), AppError> {
+    if !state.settings.config.outdated_terms(user) {
+        return Ok(());
+    }
+    match origin {
+        Origin::Login => Err(AppError::TermsUpdateRequired),
+        Origin::Refresh(token) => {
+            revocation::revoke_family(state, token.family_id).await;
+            tracing::info!(
+                user_id = %token.user_id,
+                "Renouvellement refusé : CGU à accepter, famille révoquée"
+            );
+            Err(AppError::InvalidToken)
+        }
+        Origin::Authorization(authorization) => {
+            tracing::info!(
+                user_id = ?user.id,
+                client_id = %authorization.client_id,
+                "Session native refusée : CGU à accepter"
+            );
+            Err(AppError::InvalidToken)
+        }
+    }
+}
+
+pub fn refusal_for_status(status: AccountStatus) -> Option<AppError> {
     match status {
         AccountStatus::Active => None,
         AccountStatus::PendingValidation => Some(AppError::AccountPending),
@@ -349,6 +379,20 @@ fn native_settings(state: &AppState) -> Result<&OAuthConfig, AppError> {
         .ok_or(AppError::Internal)
 }
 
+pub fn ensure_login_device_allowed(
+    user: &User,
+    device_secret: Option<&str>,
+) -> Result<(), AppError> {
+    if !user.whitelist_only || known_device(user, device_secret).is_some() {
+        return Ok(());
+    }
+    tracing::info!(
+        user_id = ?user.id,
+        "Connexion refusée : appareil inconnu sur un compte verrouillé"
+    );
+    Err(AppError::DeviceNotAllowed)
+}
+
 async fn resolve_login_device(
     state: &AppState,
     user: &User,
@@ -358,13 +402,7 @@ async fn resolve_login_device(
         return Ok(None);
     }
 
-    if user.whitelist_only {
-        tracing::info!(
-            user_id = ?user.id,
-            "Connexion refusée : appareil inconnu sur un compte verrouillé"
-        );
-        return Err(AppError::DeviceNotAllowed);
-    }
+    ensure_login_device_allowed(user, client.device_secret)?;
 
     let label = device::label_depuis_user_agent(client.user_agent);
     let (appareil, secret) = device::creer(label, Some(client.ip.to_string()));

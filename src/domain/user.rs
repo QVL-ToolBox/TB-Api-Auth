@@ -1,4 +1,5 @@
 use crate::domain::device::Device;
+use crate::domain::terms::TermsAcceptance;
 use mongodb::bson::DateTime;
 use mongodb::bson::oid::ObjectId;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -34,6 +35,9 @@ pub struct User {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terms_version: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub terms_acceptances: Vec<TermsAcceptance>,
     pub created_at: DateTime,
     pub updated_at: DateTime,
 }
@@ -93,14 +97,31 @@ impl User {
             devices: Vec::new(),
             terms_accepted_at: None,
             terms_version: None,
+            terms_acceptances: Vec::new(),
             created_at: now,
             updated_at: now,
         }
     }
 
-    pub fn accept_terms(&mut self, version: &str) {
-        self.terms_accepted_at = Some(DateTime::now());
-        self.terms_version = Some(version.to_string());
+    pub fn accept_terms(&mut self, acceptance: TermsAcceptance) {
+        self.terms_accepted_at = Some(acceptance.accepted_at);
+        self.terms_version = Some(acceptance.version.clone());
+        self.terms_acceptances.push(acceptance);
+    }
+
+    pub fn terms_history(&self) -> Vec<TermsAcceptance> {
+        if !self.terms_acceptances.is_empty() {
+            return self.terms_acceptances.clone();
+        }
+        self.terms_version
+            .clone()
+            .zip(self.terms_accepted_at)
+            .map(|(version, accepted_at)| TermsAcceptance {
+                version,
+                accepted_at,
+            })
+            .into_iter()
+            .collect()
     }
 
     pub fn device_par_empreinte(&self, secret_hash: &str) -> Option<&Device> {

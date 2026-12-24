@@ -33,7 +33,11 @@ impl LoginEventRepository {
             .keys(doc! { "created_at": 1 })
             .options(IndexOptions::builder().build())
             .build();
+        let by_user = IndexModel::builder()
+            .keys(doc! { "user_id": 1, "created_at": -1 })
+            .build();
         self.collection.create_index(by_date).await?;
+        self.collection.create_index(by_user).await?;
         Ok(())
     }
 
@@ -50,6 +54,30 @@ impl LoginEventRepository {
             })
             .await?;
         Ok(())
+    }
+
+    pub async fn list_for_user(
+        &self,
+        user_id: ObjectId,
+    ) -> Result<Vec<LoginEvent>, mongodb::error::Error> {
+        let mut cursor = self
+            .collection
+            .find(doc! { "user_id": user_id })
+            .sort(doc! { "created_at": -1 })
+            .await?;
+        let mut events = Vec::new();
+        while cursor.advance().await? {
+            events.push(cursor.deserialize_current()?);
+        }
+        Ok(events)
+    }
+
+    pub async fn delete_for_user(&self, user_id: ObjectId) -> Result<u64, mongodb::error::Error> {
+        let result = self
+            .collection
+            .delete_many(doc! { "user_id": user_id })
+            .await?;
+        Ok(result.deleted_count)
     }
 
     pub async fn connected_users_by_portal(

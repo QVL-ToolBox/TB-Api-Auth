@@ -1,7 +1,8 @@
 use crate::domain::device::Device;
+use crate::domain::terms::TermsAcceptance;
 use crate::domain::user::{AccountStatus, User, normalize_email};
 use mongodb::bson::oid::ObjectId;
-use mongodb::bson::{DateTime, doc};
+use mongodb::bson::{DateTime, Document, doc};
 use mongodb::options::IndexOptions;
 use mongodb::{Collection, Database, IndexModel};
 use serde::Deserialize;
@@ -252,6 +253,39 @@ impl UserRepository {
         Ok(result.matched_count == 1)
     }
 
+    pub async fn record_terms_acceptance(
+        &self,
+        id: ObjectId,
+        acceptance: &TermsAcceptance,
+    ) -> Result<(), mongodb::error::Error> {
+        let version = acceptance.version.as_str();
+        let accepted_at = acceptance.accepted_at;
+        let filter = doc! { "_id": id, "terms_version": { "$ne": version } };
+        let literal_version = doc! { "$literal": version };
+        let new_entry = doc! { "version": literal_version.clone(), "accepted_at": accepted_at };
+        let update = vec![doc! { "$set": {
+            "terms_acceptances": { "$concatArrays": [terms_history_expression(), [new_entry]] },
+            "terms_version": literal_version,
+            "terms_accepted_at": accepted_at,
+            "updated_at": DateTime::now(),
+        } }];
+        self.collection.update_one(filter, update).await?;
+        Ok(())
+    }
+
+    pub async fn backfill_terms_acceptances(&self) -> Result<u64, mongodb::error::Error> {
+        let filter = doc! {
+            "terms_version": { "$type": "string" },
+            "terms_accepted_at": { "$type": "date" },
+            "terms_acceptances": { "$exists": false },
+        };
+        let update = vec![doc! { "$set": {
+            "terms_acceptances": [last_acceptance_expression()],
+        } }];
+        let result = self.collection.update_many(filter, update).await?;
+        Ok(result.modified_count)
+    }
+
     pub async fn mark_sessions_revoked(&self, id: ObjectId) -> Result<(), mongodb::error::Error> {
         let update = doc! { "$set": {
             "sessions_revoked_at": DateTime::now(),
@@ -323,6 +357,25 @@ impl UserRepository {
         let result = self.collection.delete_one(doc! { "_id": id }).await?;
         Ok(result.deleted_count == 1)
     }
+}
+
+fn last_acceptance_expression() -> Document {
+    doc! { "version": "$terms_version", "accepted_at": "$terms_accepted_at" }
+}
+
+fn terms_history_expression() -> Document {
+    let has_last_acceptance = doc! { "$and": [
+        { "$eq": [{ "$type": "$terms_version" }, "string"] },
+        { "$eq": [{ "$type": "$terms_accepted_at" }, "date"] },
+    ] };
+    let history_from_last_acceptance = doc! {
+        "$cond": [has_last_acceptance, [last_acceptance_expression()], []],
+    };
+    doc! { "$cond": [
+        { "$isArray": "$terms_acceptances" },
+        "$terms_acceptances",
+        history_from_last_acceptance,
+    ] }
 }
 
 fn status_bson(status: AccountStatus) -> mongodb::bson::Bson {

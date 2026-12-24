@@ -1,4 +1,4 @@
-use crate::domain::terms::CURRENT_TERMS_VERSION;
+use crate::domain::terms::{TermsAcceptance, declared_version};
 use crate::domain::user::{AccountStatus, User};
 use crate::error::AppError;
 use crate::repository::users::RepositoryError;
@@ -47,13 +47,9 @@ pub async fn register(
         return Err(AppError::Validation("le nom est requis".to_string()));
     }
 
-    let accepted_version = request
-        .accepted_terms_version
-        .as_deref()
-        .map(str::trim)
-        .filter(|version| !version.is_empty())
+    let accepted_version = declared_version(request.accepted_terms_version.as_deref())
         .ok_or(AppError::TermsNotAccepted)?;
-    if accepted_version != CURRENT_TERMS_VERSION {
+    if accepted_version != state.settings.config.terms_version() {
         return Err(AppError::TermsVersionMismatch);
     }
 
@@ -66,7 +62,7 @@ pub async fn register(
     );
     user.name = request.name.trim().to_string();
     user.status = AccountStatus::PendingValidation;
-    user.accept_terms(CURRENT_TERMS_VERSION);
+    user.accept_terms(TermsAcceptance::now(accepted_version));
 
     match state.users.insert(&user).await {
         Ok(id) => Ok((StatusCode::CREATED, Json(json!({ "user_id": id.to_hex() })))),

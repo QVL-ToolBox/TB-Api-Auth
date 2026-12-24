@@ -1,9 +1,10 @@
-use crate::domain::user::{User, normalize_email};
+use crate::domain::terms::TermsAcceptance;
+use crate::domain::user::{AccountStatus, User, normalize_email};
 use crate::error::AppError;
 use crate::handlers::cookie_session::{
     Session, cookie_client, into_cookie_session, read_device_secret,
 };
-use crate::handlers::session::{Origin, open_session};
+use crate::handlers::session::{Origin, ensure_login_device_allowed, open_session};
 use crate::state::AppState;
 use crate::validation;
 use axum::Json;
@@ -20,6 +21,9 @@ pub struct LoginRequest {
     pub email: String,
     #[validate(length(min = 1, message = "mot de passe requis"))]
     pub password: String,
+
+    #[serde(default)]
+    pub accepted_terms_version: Option<String>,
 }
 
 pub async fn login(
@@ -28,7 +32,7 @@ pub async fn login(
     headers: HeaderMap,
     payload: Result<Json<LoginRequest>, JsonRejection>,
 ) -> Result<Session, AppError> {
-    let Json(request) = payload?;
+    let Json(mut request) = payload?;
     validation::check(&request)?;
 
     let client_ip = state.trusted_proxies.resolve(peer, &headers);
@@ -37,8 +41,21 @@ pub async fn login(
         .login
         .enforce(format!("{client_ip}|{}", normalize_email(&request.email)))?;
 
-    let user = authenticate(&state, request).await?;
+    let accepted_terms_version = request
+        .accepted_terms_version
+        .take()
+        .filter(|version| !version.trim().is_empty());
+    let mut user = authenticate(&state, request).await?;
     let device_secret = read_device_secret(&state, &headers);
+    if let Some(accepted_version) = accepted_terms_version.as_deref() {
+        accept_updated_terms(
+            &state,
+            &mut user,
+            accepted_version,
+            device_secret.as_deref(),
+        )
+        .await?;
+    }
     let client = cookie_client(&headers, client_ip, device_secret.as_deref());
     let issued = open_session(&state, &user, Origin::Login, client).await?;
     record_login_event(&state, &user).await;
@@ -63,6 +80,40 @@ async fn authenticate(state: &AppState, request: LoginRequest) -> Result<User, A
 
     user.filter(|_| password_matches)
         .ok_or(AppError::Unauthorized)
+}
+
+async fn accept_updated_terms(
+    state: &AppState,
+    user: &mut User,
+    accepted_version: &str,
+    device_secret: Option<&str>,
+) -> Result<(), AppError> {
+    let config = &state.settings.config;
+    if user.status != AccountStatus::Active || !config.outdated_terms(user) {
+        return Ok(());
+    }
+    if accepted_version != config.terms_version() {
+        return Err(AppError::TermsVersionMismatch);
+    }
+    ensure_login_device_allowed(user, device_secret)?;
+
+    let user_id = user.id.ok_or(AppError::Internal)?;
+    let acceptance = TermsAcceptance::now(accepted_version);
+    state
+        .users
+        .record_terms_acceptance(user_id, &acceptance)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "Enregistrement de l'acceptation des CGU en échec");
+            AppError::Internal
+        })?;
+    tracing::info!(
+        user_id = %user_id,
+        terms_version = %acceptance.version,
+        "Nouvelle version des CGU acceptée"
+    );
+    user.accept_terms(acceptance);
+    Ok(())
 }
 
 async fn record_login_event(state: &AppState, user: &User) {

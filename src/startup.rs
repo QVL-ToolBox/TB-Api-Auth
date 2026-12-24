@@ -36,6 +36,8 @@ pub enum RunError {
         "rôle portail impossible à créer : le nom « {0} » est déjà pris par un autre rôle (sub ou rattaché à un autre portail)"
     )]
     PortalRoleNameTaken(String),
+    #[error("reprise des acceptations des CGU en échec : {0}")]
+    TermsAcceptances(#[source] mongodb::error::Error),
     #[error("seed de l'administrateur en échec : {0}")]
     AdminSeed(#[from] AdminSeedError),
     #[error("préparation de la vérification des mots de passe en échec : {0}")]
@@ -112,7 +114,21 @@ async fn prepare_database(state: &AppState) -> Result<(), RunError> {
         .ensure_portal_roles(&state.settings.config.portals)
         .await
         .map_err(portal_roles_failure)?;
+    backfill_terms_acceptances(state)
+        .await
+        .map_err(RunError::TermsAcceptances)?;
     seed_admin(state).await?;
+    Ok(())
+}
+
+async fn backfill_terms_acceptances(state: &AppState) -> Result<(), mongodb::error::Error> {
+    if state.settings.config.terms.is_none() {
+        return Ok(());
+    }
+    let backfilled = state.users.backfill_terms_acceptances().await?;
+    if backfilled > 0 {
+        tracing::info!(backfilled, "Historique des acceptations des CGU initialisé");
+    }
     Ok(())
 }
 
@@ -344,6 +360,7 @@ mod tests {
                 name: "admin".into(),
                 audience: "admin".to_string(),
                 open: false,
+                personal_data_path: None,
             }],
             registration: RegistrationConfig {
                 default_roles: Vec::new(),
@@ -351,6 +368,8 @@ mod tests {
             mail: None,
             password_reset: None,
             oauth: None,
+            terms: None,
+            account: None,
         };
         let secrets = Secrets {
             jwt_secret: "un-secret-jwt-de-test-suffisamment-long!!".to_string(),

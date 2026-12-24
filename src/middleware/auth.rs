@@ -100,11 +100,14 @@ mod tests {
                 name: "admin".into(),
                 audience: "ch-portal-admin".to_string(),
                 open: false,
+                personal_data_path: None,
             }],
             registration: RegistrationConfig::default(),
             mail: None,
             password_reset: None,
             oauth: None,
+            terms: None,
+            account: None,
         }
     }
 

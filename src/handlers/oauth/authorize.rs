@@ -66,6 +66,9 @@ pub async fn authorize(
             Some(request.state),
         );
     }
+    if state.settings.config.outdated_terms(&user) {
+        return found(login_location(oauth, &query));
+    }
     show_confirmation(&state, oauth, request, &user).await
 }
 

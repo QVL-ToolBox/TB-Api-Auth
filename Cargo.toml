@@ -1,6 +1,6 @@
 [package]
 name = "auth"
-version = "0.10.2"
+version = "0.11.0"
 license = "MIT"
 edition = "2024"
 description = "Brique d'authentification multi-portail réutilisable"
@@ -31,6 +31,7 @@ sha2 = "0.11"
 hex = "0.4"
 subtle = "2"
 base64 = "0.22"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 [features]
 testing = []
@@ -42,6 +43,5 @@ opt-level = 3
 auth = { path = ".", features = ["testing"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 base64 = "0.22"
 quoted_printable = "0.5"

@@ -97,6 +97,7 @@ pub fn test_portals() -> Vec<PortalConfig> {
         name: Portal::from(name),
         audience: audience.to_string(),
         open,
+        personal_data_path: None,
     })
     .collect()
 }
@@ -123,6 +124,8 @@ pub fn test_config(
         mail: None,
         password_reset: None,
         oauth: None,
+        terms: None,
+        account: None,
     }
 }
 

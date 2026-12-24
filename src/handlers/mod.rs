@@ -7,6 +7,7 @@ pub mod login;
 pub mod me;
 pub mod oauth;
 pub mod password;
+pub mod personal_data;
 pub mod ping;
 pub mod portals;
 pub mod register;

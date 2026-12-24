@@ -42,6 +42,20 @@ ttl_minutes = 15                       # durée de vie du lien de réinitialisat
 # subject = "Votre mot de passe {product_name}"  # sujet du mail, facultatif ; placeholders {product_name}, {url}, {ttl_minutes}
 # body = "Ouvrez {url} (valable {ttl_minutes} minutes)."  # corps texte du mail, facultatif ; doit contenir {url}
 
+# Version des CGU, facultatif : sans cette section, l'inscription exige v1 et la connexion ne contrôle rien.
+# À activer seulement quand le portail affiche déjà cette version, sinon plus personne ne se connecte.
+# [terms]
+# version = "v2"                                       # version exigée à l'inscription, à la connexion et au rafraîchissement
+
+# Suppression de compte, facultatif : sans personal_data_path, une application compte comme non couverte.
+# [account]
+# gateway_url = "http://gateway.example.internal:8000"  # origine de la Gateway, http ou https, sans chemin ; obligatoire dès qu'un portail déclare personal_data_path
+#
+# [[portals]]
+# name = "billing"
+# audience = "app-api-billing"
+# personal_data_path = "/api/billing/me"               # chemin public appelé en DELETE à la suppression d'un compte ; refusé sur admin
+
 # Clients natifs (mobile), facultatif : sans cette section, /v1/oauth/* répond 404.
 # Derrière la Gateway, AUTH_TRUSTED_PROXIES doit contenir son IP pour que les quotas restent par IP cliente.
 # [oauth]

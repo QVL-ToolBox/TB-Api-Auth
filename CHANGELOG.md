@@ -5,6 +5,32 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Semantic Versioning](https://semver.org/lang/fr/).
 
+## [0.11.0] - 2026-12-23
+
+### Ajouté
+
+- Section facultative `[terms]` avec la clé `version` (surcharge `<env_prefix>__TERMS__VERSION`) : version des CGU exigée à l'inscription, à la connexion et au rafraîchissement. Valeur refusée au démarrage (`InvalidValue`) si elle est vide, entourée d'espaces, longue de plus de 64 caractères ou si elle contient un caractère de contrôle. Sans cette section, les réponses de l'API ne changent pas : l'inscription exige `v1` et rien n'est contrôlé à la connexion (#438).
+- `POST /login` accepte le champ facultatif `accepted_terms_version`. Avec `[terms]`, mot de passe correct et compte actif, des CGU périmées ou jamais acceptées donnent 403 `terms_update_required` sans cookie ; la version exigée enregistre l'acceptation puis ouvre la session ; une autre version donne 422 `terms_version_mismatch`. Un appareil refusé (`device_not_allowed`) n'enregistre aucune acceptation (#438).
+- `users.terms_acceptances` : historique des acceptations (`version`, `accepted_at`), alimenté à l'inscription et à la réacceptation. Les documents existants restent lisibles sans migration. Avec `[terms]`, le démarrage y reprend l'acceptation déjà enregistrée de chaque compte, une seule fois (`RunError::TermsAcceptances` en cas d'échec) ; une réacceptation la reprend aussi si l'historique manque encore (#438).
+- `POST /me/export` (et `/v1/me/export`) : l'utilisateur télécharge son profil, ses acceptations des CGU, ses appareils et ses connexions, après confirmation du mot de passe. Aucun hash, empreinte d'appareil ni jeton (#439).
+- `POST /me/delete` (et `/v1/me/delete`) : l'utilisateur supprime son compte après confirmation du mot de passe. Les applications sont effacées d'abord ; si l'une ne confirme pas, 502 `erasure_incomplete` et le compte est conservé : il faut recommencer, car certaines applications ont peut-être déjà effacé leurs données. La suppression va à son terme même si le client ou la Gateway coupe la connexion. La réponse liste `erased_services` et `uncovered_services` (#439).
+- Index `(user_id, created_at décroissant)` sur `login_events`, créé au démarrage (#439).
+- Erreurs 403 `invalid_password` et 502 `erasure_incomplete`, et quota propre à ces deux routes, par utilisateur, aux valeurs de `AUTH_RATE_LIMIT_LOGIN_*` (#439).
+- Clés facultatives `account.gateway_url` et `portals.personal_data_path`, validées au démarrage (`InvalidValue`, `InvalidPersonalDataPath`, `MissingGatewayUrl`, `AdminPersonalDataPath`) (#439).
+
+### Modifié
+
+- Avec `[terms]`, un rafraîchissement avec des CGU périmées révoque la famille : 401 sur `POST /refresh`, `invalid_grant` sur `POST /v1/oauth/token` (échange de code compris). L'utilisateur se reconnecte et accepte (#438).
+- Avec `[terms]`, `GET /v1/oauth/authorize` renvoie vers `login_url` un compte actif dont les CGU sont périmées, comme sans session (#438).
+- `DELETE /users/{id}` suit le même effacement que `POST /me/delete` : 204 inchangé, 502 `erasure_incomplete` si une application ne confirme pas (#439).
+- La suppression d'un compte efface aussi son historique de connexions (`login_events`), jusque-là conservé (#439).
+- `reqwest` devient une dépendance normale, avec les mêmes options (#439).
+
+### Déploiement
+
+- Déployer le portail qui affiche et envoie la nouvelle version avant d'activer `[terms]` sur l'API. Dans l'autre ordre, plus personne ne se connecte. Retour arrière : retirer `[terms]` rétablit les connexions, mais l'inscription exige alors de nouveau `v1` ; remettre aussi le portail sur `v1`, sinon les inscriptions sont refusées (#438).
+- Ne déclarer `personal_data_path` qu'une fois `DELETE /me` déployé dans l'application : une route absente répond 404, donc 502 `erasure_incomplete` et un compte impossible à supprimer. Porter le délai de la Gateway sur `/api/auth` et `/api/admin` à 15 s (#439).
+
 ## [0.10.2] - 2026-12-15
 
 ### Sécurité

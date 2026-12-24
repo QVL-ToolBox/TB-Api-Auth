@@ -78,6 +78,8 @@ fn public_routes() -> Router<AppState> {
             "/me",
             get(handlers::me::get_me).put(handlers::me::update_me),
         )
+        .route("/me/export", post(handlers::personal_data::export))
+        .route("/me/delete", post(handlers::personal_data::delete))
         .route(
             "/me/devices/{device_id}",
             delete(handlers::me::delete_device),

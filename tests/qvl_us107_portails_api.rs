@@ -18,6 +18,7 @@ fn portals_with_compta_without_budgy() -> Vec<PortalConfig> {
         name: Portal::from("compta"),
         audience: COMPTA_AUDIENCE.to_string(),
         open: false,
+        personal_data_path: None,
     });
     portals
 }
