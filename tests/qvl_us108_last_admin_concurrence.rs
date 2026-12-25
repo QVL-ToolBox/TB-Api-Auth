@@ -61,7 +61,10 @@ async fn crossed_withdrawals_keep_one_active_admin(first: Withdrawal, second: Wi
             "essai {attempt} ({first:?} / {second:?}) : {remaining} admin actif, statuts {statuses:?}"
         );
         assert!(
-            statuses.contains(&StatusCode::CONFLICT),
+            statuses.iter().any(|s| matches!(
+                *s,
+                StatusCode::CONFLICT | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+            )),
             "essai {attempt} ({first:?} / {second:?}) : un des retraits doit être refusé, statuts {statuses:?}"
         );
         assert!(

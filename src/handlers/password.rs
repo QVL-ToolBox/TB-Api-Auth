@@ -1,4 +1,5 @@
 use crate::error::AppError;
+use crate::handlers::me::load_active_user;
 use crate::middleware::auth::AuthUser;
 use crate::services::revocation::{clean_up_if_account_deleted, revoke_all_sessions};
 use crate::services::{password, secure_token};
@@ -9,7 +10,6 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use mongodb::bson::oid::ObjectId;
 use serde::Deserialize;
 use serde_json::json;
 use std::net::SocketAddr;
@@ -46,16 +46,8 @@ pub async fn change(
     let Json(request) = payload?;
     validation::check(&request)?;
 
-    let user_id = ObjectId::parse_str(&claims.sub).map_err(|_| AppError::InvalidToken)?;
-    let user = state
-        .users
-        .find_by_id(user_id)
-        .await
-        .map_err(|e| {
-            tracing::error!(error = %e, "Lecture utilisateur en échec");
-            AppError::Internal
-        })?
-        .ok_or(AppError::InvalidToken)?;
+    let user = load_active_user(&state, &claims.sub).await?;
+    let user_id = user.id.ok_or(AppError::Internal)?;
 
     if !state
         .password_checker
@@ -101,6 +93,10 @@ pub async fn forgot(
         .rate_limiters
         .forgot
         .enforce_for_email(client_ip, &request.email)?;
+    state
+        .rate_limiters
+        .forgot_ip
+        .enforce_for_network(client_ip)?;
 
     send_reset_link(&state, &request.email).await?;
 

@@ -1,3 +1,4 @@
+pub mod account_access;
 pub mod account_erasure;
 pub mod admin_guard;
 pub mod client_ip;

@@ -588,6 +588,10 @@ fn load_rate_limit() -> Result<RateLimitConfig, ConfigError> {
             max: rate_limit_max("AUTH_RATE_LIMIT_FORGOT_MAX", 3)?,
             window: rate_limit_window("AUTH_RATE_LIMIT_FORGOT_WINDOW_SECS", 900)?,
         },
+        forgot_ip: RateLimitRule {
+            max: rate_limit_max("AUTH_RATE_LIMIT_FORGOT_IP_MAX", 20)?,
+            window: rate_limit_window("AUTH_RATE_LIMIT_FORGOT_IP_WINDOW_SECS", 86_400)?,
+        },
         refresh: RateLimitRule {
             max: rate_limit_max("AUTH_RATE_LIMIT_REFRESH_MAX", 30)?,
             window: rate_limit_window("AUTH_RATE_LIMIT_REFRESH_WINDOW_SECS", 60)?,

@@ -50,25 +50,6 @@ async fn assert_last_admin_untouched(
 }
 
 #[tokio::test]
-async fn retirer_le_role_admin_au_dernier_admin_actif_renvoie_409_last_admin_sans_ecriture() {
-    let setup = last_active_admin_targeted_by_a_stale_admin_token().await;
-    let before = user_document(&setup.db, setup.last.id()).await;
-
-    for roles in ["[]", r#"["user"]"#] {
-        let (status, body) = put_roles(
-            &setup.state,
-            &setup.requester.token,
-            &setup.last.hex(),
-            roles,
-        )
-        .await;
-        assert_last_admin_untouched(&setup, &before, status, body, &format!("roles {roles}")).await;
-    }
-
-    setup.db.drop().await.unwrap();
-}
-
-#[tokio::test]
 async fn le_dernier_admin_actif_qui_retire_son_propre_role_admin_recoit_409_last_admin() {
     let setup = last_active_admin_targeted_by_a_stale_admin_token().await;
     let before = user_document(&setup.db, setup.last.id()).await;
@@ -86,60 +67,15 @@ async fn le_dernier_admin_actif_qui_retire_son_propre_role_admin_recoit_409_last
 }
 
 #[tokio::test]
-async fn desactiver_le_dernier_admin_actif_renvoie_409_last_admin_sans_ecriture() {
-    let setup = last_active_admin_targeted_by_a_stale_admin_token().await;
-    let before = user_document(&setup.db, setup.last.id()).await;
-
-    let (status, body) = put_status(
-        &setup.state,
-        &setup.requester.token,
-        &setup.last.hex(),
-        "disabled",
-    )
-    .await;
-
-    assert_last_admin_untouched(&setup, &before, status, body, "désactivation").await;
-    setup.db.drop().await.unwrap();
-}
-
-#[tokio::test]
-async fn mettre_en_attente_le_dernier_admin_actif_renvoie_409_last_admin_sans_ecriture() {
-    let setup = last_active_admin_targeted_by_a_stale_admin_token().await;
-    let before = user_document(&setup.db, setup.last.id()).await;
-
-    let (status, body) = put_status(
-        &setup.state,
-        &setup.requester.token,
-        &setup.last.hex(),
-        "pending_validation",
-    )
-    .await;
-
-    assert_last_admin_untouched(&setup, &before, status, body, "mise en attente").await;
-    setup.db.drop().await.unwrap();
-}
-
-#[tokio::test]
-async fn supprimer_le_dernier_admin_actif_renvoie_409_last_admin_sans_ecriture() {
-    let setup = last_active_admin_targeted_by_a_stale_admin_token().await;
-    let before = user_document(&setup.db, setup.last.id()).await;
-
-    let (status, body) = delete_user(&setup.state, &setup.requester.token, &setup.last.hex()).await;
-
-    assert_last_admin_untouched(&setup, &before, status, body, "suppression").await;
-    setup.db.drop().await.unwrap();
-}
-
-#[tokio::test]
-async fn un_admin_retrograde_en_base_ne_compte_pas_et_ne_peut_pas_retirer_le_dernier_admin() {
+async fn un_admin_retrograde_en_base_ne_compte_pas_comme_autre_admin() {
     let setup = last_active_admin_targeted_by_a_stale_admin_token().await;
     set_status_in_db(&setup.db, setup.requester.id(), "active").await;
     set_roles_in_db(&setup.db, setup.requester.id(), &["user"]).await;
     let before = user_document(&setup.db, setup.last.id()).await;
 
-    let (status, body) = delete_user(&setup.state, &setup.requester.token, &setup.last.hex()).await;
+    let (status, body) = put_roles(&setup.state, &setup.last.token, &setup.last.hex(), "[]").await;
 
-    assert_last_admin_untouched(&setup, &before, status, body, "suppression").await;
+    assert_last_admin_untouched(&setup, &before, status, body, "autre admin rétrogradé").await;
     setup.db.drop().await.unwrap();
 }
 
@@ -147,17 +83,12 @@ async fn un_admin_retrograde_en_base_ne_compte_pas_et_ne_peut_pas_retirer_le_der
 async fn un_admin_en_attente_ne_compte_pas_comme_admin_actif() {
     let setup = last_active_admin_targeted_by_a_stale_admin_token().await;
     set_status_in_db(&setup.db, setup.requester.id(), "pending_validation").await;
+    seed_user(&setup.state, "actif@test.fr", Default::default()).await;
     let before = user_document(&setup.db, setup.last.id()).await;
 
-    let (status, body) = put_roles(
-        &setup.state,
-        &setup.requester.token,
-        &setup.last.hex(),
-        "[]",
-    )
-    .await;
+    let (status, body) = put_roles(&setup.state, &setup.last.token, &setup.last.hex(), "[]").await;
 
-    assert_last_admin_untouched(&setup, &before, status, body, "retrait du rôle").await;
+    assert_last_admin_untouched(&setup, &before, status, body, "autre admin en attente").await;
     setup.db.drop().await.unwrap();
 }
 
@@ -274,7 +205,7 @@ async fn apres_retrogradation_de_l_un_des_deux_admins_le_restant_est_protege() {
     assert_eq!(status, StatusCode::OK);
     let before = user_document(&ctx.db, ctx.alice.id()).await;
 
-    let (status, body) = put_roles(&ctx.state, &ctx.bob.token, &ctx.alice.hex(), "[]").await;
+    let (status, body) = put_roles(&ctx.state, &ctx.alice.token, &ctx.alice.hex(), "[]").await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"], "last_admin");

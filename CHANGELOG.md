@@ -5,6 +5,28 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Semantic Versioning](https://semver.org/lang/fr/).
 
+## [0.13.0] - 2026-12-25
+
+### Sécurité
+
+- Les routes d'administration relisent le compte de l'appelant en base à chaque requête. Compte supprimé, désactivé ou en attente : 401. Rôle `admin` retiré : 403. Avant, l'appelant gardait ses droits jusqu'à l'expiration de son access token. Le jeton doit toujours porter le rôle `admin` (#519).
+- `GET /validate` répond 401 si le compte du jeton est supprimé, désactivé ou en attente. Ce contrôle passe après tous les autres. Pour un compte actif, la réponse ne change pas : `role` contient toujours les rôles du jeton (#519).
+- `GET /me`, `PUT /me`, `DELETE /me/devices/{device_id}` et `PUT /password` répondent 401 dès que le compte est désactivé ou en attente. Avant, il gardait l'accès à son profil jusqu'à l'expiration de son access token. `POST /me/export` et `POST /me/delete` gardent leurs refus 403 (#519).
+- `POST /password/forgot` est limité à 20 demandes par 24 h et par IP (IPv6 regroupée par /64), quel que soit l'email, en plus de la limite par IP et email. Dépassement : 429 avec `Retry-After`, avant la recherche du compte. Réglage : `AUTH_RATE_LIMIT_FORGOT_IP_MAX`, `AUTH_RATE_LIMIT_FORGOT_IP_WINDOW_SECS`. La recharge est continue, donc jusqu'au double le premier jour ; le compteur repart de zéro au redémarrage (#520).
+
+### Modifié
+
+- `GET /validate` et toutes les routes d'administration dépendent maintenant de MongoDB. Base injoignable : 500, que la Gateway rend en 503, sans déconnecter les utilisateurs (#519).
+- Le jeton envoyé aux applications pendant une suppression de compte porte le claim `erasure: true`. `/validate` l'accepte même si le compte est désactivé ou en attente, pour qu'un administrateur puisse toujours supprimer un tel compte ; `/me` et l'administration le refusent en 401. Les autres jetons ne changent pas (#519).
+
+### Déploiement
+
+- Vérifier que l'IP réelle des clients arrive jusqu'à Auth (`AUTH_TRUSTED_PROXIES` et `X-Client-IP`). Sinon, tous les utilisateurs du projet partagent les 20 demandes de réinitialisation par 24 h (#520).
+
+### Interne
+
+- L'API publique de la crate ne change pas. Dans `auth::testing`, réservé aux tests, `RateLimitConfig` gagne le champ `forgot_ip` (#520).
+
 ## [0.12.0] - 2026-12-25
 
 ### Ajouté

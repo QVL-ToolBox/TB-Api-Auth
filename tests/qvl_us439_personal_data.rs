@@ -200,6 +200,7 @@ struct World {
 }
 
 async fn world() -> World {
+    let _ = tracing::subscriber::set_global_default(tracing_subscriber::registry());
     let gateway = Gateway::start().await;
     let db = test_db().await;
     let state = state_for_config(&db, config(&gateway.url));
@@ -684,7 +685,7 @@ async fn chaque_application_recoit_un_jeton_court_limite_a_son_role_et_son_audie
         .await;
         assert_eq!(
             validated.status,
-            StatusCode::OK,
+            StatusCode::UNAUTHORIZED,
             "{name} : {}",
             validated.text
         );

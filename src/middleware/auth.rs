@@ -1,5 +1,7 @@
 use crate::domain::role::Portal;
 use crate::error::AppError;
+use crate::services::account_access::require_usable_account;
+use crate::services::admin_guard::grants_admin;
 use crate::services::cookie;
 use crate::services::jwt::Claims;
 use crate::state::AppState;
@@ -22,6 +24,9 @@ impl FromRequestParts<AppState> for AuthUser {
             .jwt
             .validate(&token)
             .map_err(|_| AppError::InvalidToken)?;
+        if claims.erasure {
+            return Err(AppError::InvalidToken);
+        }
         Ok(AuthUser(claims))
     }
 }
@@ -38,11 +43,18 @@ impl FromRequestParts<AppState> for PortalAdmin {
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
         let AuthUser(claims) = AuthUser::from_request_parts(parts, state).await?;
-        let is_admin = claims.roles.iter().any(|r| r == ADMIN_ROLE);
-        if !is_admin {
-            return Err(AppError::Forbidden("accès réservé aux administrateurs"));
-        }
+        ensure_admin(&claims.roles)?;
+        let account = require_usable_account(state, &claims).await?;
+        ensure_admin(&account.roles)?;
         Ok(PortalAdmin(claims))
+    }
+}
+
+fn ensure_admin(roles: &[String]) -> Result<(), AppError> {
+    if grants_admin(roles) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden("accès réservé aux administrateurs"))
     }
 }
 
@@ -141,6 +153,10 @@ mod tests {
                     forgot: RateLimitRule {
                         max: 3,
                         window: std::time::Duration::from_secs(900),
+                    },
+                    forgot_ip: RateLimitRule {
+                        max: 20,
+                        window: std::time::Duration::from_secs(86_400),
                     },
                     refresh: RateLimitRule {
                         max: 30,
@@ -360,13 +376,24 @@ mod tests {
     #[tokio::test]
     async fn garde_portal_admin_200_pour_role_admin_sur_portail_admin() {
         let state = test_state();
-        let token = token_for_roles(&state, &["admin"]);
+        let email = format!("padmin-{}@test.fr", ObjectId::new());
+        let mut user = User::new(&email, "$argon2id$hash".to_string(), vec!["admin".into()]);
+        user.id = Some(state.users.insert(&user).await.unwrap());
+        let token = state.jwt.issue(&user).unwrap();
         let (status, _) = get_status(
             state,
             "/portal-admin",
             &[("Authorization", &format!("Bearer {token}"))],
         )
         .await;
+        mongodb::Client::with_uri_str("mongodb://localhost:27017")
+            .await
+            .unwrap()
+            .database("auth_test_extractors")
+            .collection::<mongodb::bson::Document>("users")
+            .delete_one(mongodb::bson::doc! { "email": email })
+            .await
+            .unwrap();
         assert_eq!(status, StatusCode::OK);
     }
 

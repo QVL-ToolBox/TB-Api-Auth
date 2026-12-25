@@ -1,5 +1,6 @@
 use crate::config::{Config, PortalConfig};
 use crate::error::AppError;
+use crate::services::account_access::require_usable_account;
 use crate::services::jwt::Claims;
 use crate::state::AppState;
 use axum::Json;
@@ -37,6 +38,7 @@ pub async fn validate(
     }
 
     ensure_portal_audience(&claims, portal)?;
+    require_usable_account(&state, &claims).await?;
 
     let role = claims.roles.join(",");
 

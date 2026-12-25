@@ -126,7 +126,7 @@ fn service_erasure(
         .ok_or(AppError::Internal)?;
     let token = state
         .jwt
-        .issue_for_portal(user_id, portal, SERVICE_TOKEN_TTL)
+        .issue_for_erasure(user_id, portal, SERVICE_TOKEN_TTL)
         .map_err(|e| {
             tracing::error!(error = %e, "Émission du jeton d'effacement en échec");
             AppError::Internal

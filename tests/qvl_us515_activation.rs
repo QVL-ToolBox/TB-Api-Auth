@@ -390,7 +390,7 @@ async fn un_email_change_par_un_admin_invalide_l_ancien_lien() {
 }
 
 #[tokio::test]
-async fn un_compte_a_verifier_ne_peut_pas_garder_son_ancien_lien_apres_changement_par_me() {
+async fn un_compte_a_verifier_ne_peut_pas_changer_son_email_par_me() {
     let ctx = Ctx::new().await;
     let (id, old) = ctx.registered(EMAIL).await;
     let user = ctx.state.users.find_by_email(EMAIL).await.unwrap().unwrap();
@@ -405,9 +405,10 @@ async fn un_compte_a_verifier_ne_peut_pas_garder_son_ancien_lien_apres_changemen
     )
     .await;
 
-    assert_eq!(status, StatusCode::OK, "{body}");
-    ctx.assert_refused(&old, "ancien lien").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
     assert_eq!(ctx.status_of(id).await, "pending_validation");
+    assert_eq!(ctx.verify(&old).await.status, StatusCode::OK);
+    assert_eq!(ctx.login(EMAIL).await.status, StatusCode::OK);
     ctx.finish().await;
 }
 

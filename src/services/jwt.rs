@@ -21,6 +21,9 @@ pub struct Claims {
 
     pub iat: u64,
     pub exp: u64,
+
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub erasure: bool,
 }
 
 impl Claims {
@@ -39,6 +42,7 @@ impl Claims {
             aud,
             iat,
             exp,
+            erasure: false,
         }
     }
 
@@ -92,7 +96,7 @@ impl JwtService {
         self.encode(&claims)
     }
 
-    pub fn issue_for_portal(
+    pub fn issue_for_erasure(
         &self,
         user_id: ObjectId,
         portal: &PortalConfig,
@@ -107,7 +111,10 @@ impl JwtService {
             now,
             now + ttl.as_secs(),
         );
-        self.encode(&claims)
+        self.encode(&Claims {
+            erasure: true,
+            ..claims
+        })
     }
 
     pub fn validate(&self, token: &str) -> Result<Claims, JwtError> {

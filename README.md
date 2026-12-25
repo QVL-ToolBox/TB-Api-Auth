@@ -38,7 +38,7 @@ facultative), la connexion, le refresh, la réinitialisation du mot de passe, `/
 
 ```toml
 [dependencies]
-auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.12.0" }
+auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.13.0" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -169,6 +169,23 @@ body = "Hello,\n\nOpen this link within {ttl_minutes} minutes:\n{url}\n"
 `localhost`) : c'est le cas d'un Mailpit local. Hors de ce cas, et pour toute autre configuration `[mail]`
 invalide (hôte vide, expéditeur illisible, identifiants partiels), le démarrage échoue avec
 `RunError::Mail`, avant la connexion à MongoDB.
+
+#### Quotas de `POST /password/forgot`
+
+Deux quotas s'appliquent avant la recherche du compte, avec ou sans `[mail]`. Le 429 (avec `Retry-After`) ne dit
+donc pas si le compte existe :
+
+- par IP et email : 3 par 15 min (`AUTH_RATE_LIMIT_FORGOT_*`) ;
+- par IP, quel que soit l'email : 20 par 24 h (`AUTH_RATE_LIMIT_FORGOT_IP_*`), une IPv6 compte pour son réseau /64.
+  Ce compteur est séparé de celui des mails d'activation.
+
+Une demande pour un email inconnu compte aussi. La recharge est continue (une place toutes les 72 min) : le premier
+jour peut aller jusqu'au double. Les compteurs sont en mémoire et repartent de zéro au redémarrage.
+
+**À vérifier avant de déployer** : si l'IP réelle du client n'arrive pas jusqu'à Auth, tous les utilisateurs du
+projet partagent ces 20 demandes par 24 h. C'est le cas si l'IP de la Gateway manque dans `AUTH_TRUSTED_PROXIES`, ou
+si la Gateway transmet dans `X-Client-IP` l'adresse d'un proxy placé devant elle. Corriger la transmission de l'IP ;
+à défaut, augmenter `AUTH_RATE_LIMIT_FORGOT_IP_MAX`.
 
 ### Activation du compte par email (facultatif)
 
@@ -307,19 +324,32 @@ qui échoue donne la réponse :
 | Portail non `open` et jeton sans le rôle portail `<name>` | 403 `forbidden` |
 | Portail `open` et jeton sans aucun rôle portail configuré | 403 `forbidden` |
 | Audience du portail absente du claim `aud` (voir [Jetons](#jetons)) | 403 `forbidden` |
+| Compte supprimé, désactivé ou en attente | 401 `unauthorized` |
+| Base injoignable | 500 `internal_error` |
 | Sinon | 200 `{ "user_id", "role" }` |
+
+Le compte est relu en base à chaque appel accepté : une lecture par `_id`, limitée au statut et aux rôles, sans
+cache. Si la base ne répond pas, la requête est refusée sans déconnecter personne : la Gateway transforme un 500, ou
+un dépassement de son propre délai, en 503.
+
+`role` contient les rôles du jeton, pas ceux de la base. La Gateway transmet aussi le jeton à l'application :
+l'en-tête et le jeton disent ainsi toujours la même chose. Un changement de rôle est donc visible sur `/validate` au
+rafraîchissement suivant (au plus `token.ttl_minutes`, plus 60 s de tolérance). Seule l'[API d'administration](#api-dadministration) relit
+les rôles en base.
 
 Seul le rôle portail du même nom ouvre un portail. Un portail `open` s'ouvre avec n'importe quel rôle
 portail configuré. Les rôles sub et les rôles d'un portail retiré de la configuration n'ouvrent aucun
 portail, même `open`. `admin` ouvre `portail_admin` et les portails `open`, rien d'autre. Un refus
-d'autorisation n'est jamais un 401 : la Gateway redirigerait vers le login et bouclerait.
+d'autorisation d'un compte actif n'est jamais un 401 : la Gateway redirigerait vers le login et bouclerait.
 
 ## Jetons
 
 L'access token est un JWT HS256 signé avec `JWT_SECRET`. Ses claims : `sub`, `roles`, `iss`
 (`token.issuer`), `aud` (tableau : `token.audience`, l'audience de chaque portail dont l'utilisateur a
 le rôle, et celle de chaque portail `open` dès que l'utilisateur a au moins un rôle portail configuré),
-`iat` et `exp`. Il ne contient pas l'adresse IP du client.
+`iat` et `exp`. Il ne contient pas l'adresse IP du client. Seul le jeton envoyé aux applications pendant une
+suppression de compte porte en plus `erasure: true` (voir
+[Effacement dans les applications](#effacement-dans-les-applications)).
 
 Un jeton est refusé avec 401 sur `/me`, sur les routes d'administration et sur `/validate` si :
 
@@ -456,6 +486,10 @@ après `/login`) n'a pas encore été éprouvé avec un vrai navigateur : à vé
 
 ## Données personnelles
 
+`GET /me`, `PUT /me`, `DELETE /me/devices/{device_id}` et `PUT /password` relisent le compte en base : supprimé,
+désactivé ou en attente, la réponse est 401, sans attendre l'expiration du jeton. L'export et la suppression
+gardent leurs refus précis, décrits ci-dessous.
+
 L'utilisateur connecté exporte ou supprime son compte. Les deux routes existent aussi sous `/v1` et prennent
 le corps `{ "password": "..." }`.
 
@@ -505,9 +539,11 @@ reconnexion si la session est déjà effacée. Le second passage retire ce qu'un
 avant la suppression du compte. Une requête qui écrit après constate que le compte n'existe plus, efface son
 document et n'émet rien. `revoked_families` est conservée : elle ne contient pas l'identifiant de l'utilisateur.
 
-Ce jeton contient aussi `token.audience`, exigée par `/validate` : l'API d'authentification l'accepte donc au nom
-de l'utilisateur (`/me` par exemple) pendant ces 60 s, plus la tolérance de 60 s sur `exp`. Une application qui
-le reçoit ne doit ni le conserver ni le journaliser.
+Ce jeton contient aussi `token.audience`, exigée par `/validate`, qui l'accepte pendant ces 60 s, plus la tolérance
+de 60 s sur `exp`. Les autres routes de l'API d'authentification (`/me`, administration) le refusent en 401. Une application qui
+le reçoit ne doit ni le conserver ni le journaliser. Son claim `erasure` le fait accepter par `/validate` même si le
+compte est désactivé ou en attente, sinon un administrateur ne pourrait plus supprimer un tel compte. Une fois le
+compte supprimé, `/validate` le refuse comme les autres.
 
 La suppression continue si le client ou la Gateway coupe la connexion : son résultat est alors dans les journaux.
 Un arrêt du service peut encore l'interrompre ; il suffit de la recommencer.
@@ -516,8 +552,9 @@ Un arrêt du service peut encore l'interrompre ; il suffit de la recommencer.
 bloque toute suppression de compte (502 `erasure_incomplete`). Ne déclarer `personal_data_path` qu'une fois la route déployée. Le
 délai de la Gateway sur `/api/auth` et sur les routes d'administration doit dépasser 10 s (15 s conseillées).
 
-Limites connues : un access token déjà émis reste valable jusqu'à son expiration, et une application peut
-recréer un profil vide pendant ce temps. Si le second passage échoue, l'erreur est journalisée et la suppression
+Limites connues : après la suppression, `/validate` refuse les access tokens déjà émis, mais une application jointe
+sans passer par la Gateway les accepte jusqu'à leur expiration. Une requête simultanée à la suppression peut aussi y
+recréer un profil vide. Si le second passage échoue, l'erreur est journalisée et la suppression
 reste acquise : un document écrit pendant la suppression peut alors subsister jusqu'à son expiration, inutilisable
 sans compte. Une connexion simultanée peut aussi laisser un événement dans `login_events`, sans compte associé.
 La suppression d'un admin actif garde le verrou des retraits d'accès
@@ -538,6 +575,7 @@ déjà effacé ses données. Si `ADMIN_EMAIL` est encore défini, le redémarrag
 | `PORT`, `JWT_ISSUER` | non | Surcharges appliquées après la lecture du fichier |
 | `AUTH_TRUSTED_PROXIES` | non | IP ou CIDR séparés par des virgules (défaut `127.0.0.1,::1`). Derrière la Gateway, son IP doit y figurer : sinon tous les quotas se partagent l'IP de la Gateway. |
 | `AUTH_RATE_LIMIT_{LOGIN,FORGOT,REFRESH}_{MAX,WINDOW_SECS}` | non | Quotas (défauts 5/300 s, 3/900 s, 30/60 s). Les valeurs `LOGIN` règlent aussi le quota séparé de `/me/export` et `/me/delete`, par utilisateur. Les valeurs `FORGOT` règlent aussi le quota séparé de `/verify-email/resend`, par IP et email. |
+| `AUTH_RATE_LIMIT_FORGOT_IP_{MAX,WINDOW_SECS}` | non | Défaut 20/86400 s. Demandes de réinitialisation par IP, quel que soit l'email (voir [Quotas de `POST /password/forgot`](#quotas-de-post-passwordforgot)). |
 | `AUTH_RATE_LIMIT_EMAIL_{IP,GLOBAL}_{MAX,WINDOW_SECS}` | non | Défauts 10/86400 s par IP et 100/86400 s au global. Quotas communs à `POST /register` et `POST /verify-email/resend`, lus seulement avec `[email_verification]`. |
 | `AUTH_RATE_LIMIT_TOKEN_{MAX,WINDOW_SECS}` | non | Défaut 30/60 s. Règle deux limiteurs distincts : `POST /v1/oauth/token` et `POST /v1/oauth/revoke` partagent le premier (clé IP résolue + `client_id` déclaré ; tous les `client_id` inconnus d'une IP partagent un même seau), `POST /v1/oauth/authorize` a le second (clé IP résolue). |
 
@@ -559,9 +597,17 @@ l'erreur. Une fois le compte créé, les deux variables peuvent être retirées.
 
 ## API d'administration
 
-Les routes `/users…` exigent le rôle `admin` dans le JWT. Ce rôle est lu dans le jeton, sans relecture
-de la base : un admin rétrogradé ou désactivé garde ses droits jusqu'à l'expiration de son access token
-(`token.ttl_minutes`). Ses refresh tokens sont révoqués dès la désactivation ou la mise en attente.
+Les routes d'administration (`/users…`, `/roles…`, `/portals`, `/analytics/traffic`, `PUT /settings/registration`)
+exigent le rôle `admin` dans le JWT et en base. Le compte de l'appelant est relu à chaque requête :
+
+| Appelant | Réponse |
+|---|---|
+| Jeton sans le rôle `admin` (même si le rôle vient d'être ajouté en base : il faut un nouveau jeton) | 403 `forbidden` |
+| Compte supprimé, désactivé ou en attente | 401 `unauthorized` |
+| Rôle `admin` retiré en base | 403 `forbidden` |
+| Base injoignable | 500 `internal_error` |
+
+Les refresh tokens sont révoqués dès la désactivation ou la mise en attente.
 
 Un retrait d'accès est une désactivation, une mise en attente, une suppression, ou un remplacement des
 rôles sans `admin`. Deux gardes s'appliquent avant toute écriture et toute révocation :
@@ -665,8 +711,6 @@ Les tests du mail de réinitialisation passent par un faux serveur SMTP local (`
 - 2026-10-15 (#108) : les gardes `last_admin` et `self_modification` sont portées de ML-Api-Authenticator.
   L'atomicité de `last_admin` est garantie par un mutex en mémoire, ce qui suppose une seule instance
   d'Auth par projet. Avec plusieurs instances, il faudra une transaction Mongo sur replica set.
-- 2026-10-15 (#108) : l'API d'administration se fie aux rôles du JWT pendant toute sa durée de vie.
-  Ce risque est accepté.
 - 2026-10-15 (#108) : `/validate` vérifie le rôle pour le portail demandé (S2-01). Un portail ouvert à
   tous se déclare par l'attribut `open` de sa configuration, jamais par son nom. `admin` n'ouvre que
   `portail_admin` et les portails `open`. Le portail `admin` ne peut pas être `open` (refus au démarrage).
@@ -740,3 +784,8 @@ Les tests du mail de réinitialisation passent par un faux serveur SMTP local (`
 - 2026-12-25 (#515) : l'empreinte du lien d'activation est stockée dans le compte, pas dans une collection à part.
   L'activation et le renvoi sont ainsi une seule mise à jour atomique, et la suppression du compte efface le lien
   sans étape de plus.
+- 2026-12-25 (#519) : l'API d'administration, le profil, le changement de mot de passe et `/validate` relisent le compte en base, sans cache. Le risque accepté
+  le 2026-10-15 (#108) est levé. `/validate` rend toujours les rôles du jeton, pour rester cohérent avec le jeton
+  transmis à l'application. Base injoignable : 500, jamais 401, pour ne déconnecter personne.
+- 2026-12-25 (#520) : `POST /password/forgot` a un quota par IP, appliqué avant la recherche du compte et séparé de
+  celui des mails d'activation.

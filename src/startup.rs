@@ -414,6 +414,7 @@ mod tests {
                 rate_limit: RateLimitConfig {
                     login: rule(100),
                     forgot: rule(100),
+                    forgot_ip: rule(100),
                     refresh: rule(100),
                     token: rule(100),
                 },

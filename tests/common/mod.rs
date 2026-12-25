@@ -172,6 +172,10 @@ pub fn test_rate_limit() -> RateLimitConfig {
             max: 3,
             window: std::time::Duration::from_secs(900),
         },
+        forgot_ip: RateLimitRule {
+            max: 20,
+            window: std::time::Duration::from_secs(86_400),
+        },
         refresh: RateLimitRule {
             max: 30,
             window: std::time::Duration::from_secs(60),

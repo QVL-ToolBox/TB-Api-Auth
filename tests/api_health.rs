@@ -51,10 +51,10 @@ fn user_admin_avec_token(state: &AppState) -> (User, String) {
 }
 
 #[tokio::test]
-async fn validate_portail_valide_et_role_coherent_repond_200_quand_mongo_down() {
+async fn validate_portail_valide_et_role_coherent_repond_500_quand_mongo_down() {
     let db = broken_db();
     let state = state_for_db(&db, false, HashMap::new());
-    let (user, token) = user_admin_avec_token(&state);
+    let (_user, token) = user_admin_avec_token(&state);
 
     let response = get(
         router(state),
@@ -68,11 +68,9 @@ async fn validate_portail_valide_et_role_coherent_repond_200_quand_mongo_down() 
 
     assert_eq!(
         response.status,
-        StatusCode::OK,
-        "/validate doit répondre 200 avec MongoDB down"
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "/validate doit répondre 500 avec MongoDB down"
     );
-    assert_eq!(response.body["role"], "admin");
-    assert_eq!(response.body["user_id"], user.id.unwrap().to_hex());
 }
 
 #[tokio::test]

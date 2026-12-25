@@ -34,6 +34,10 @@ impl RateLimitPolicy {
         self.enforce(format!("{client_ip}|{}", normalize_email(email)))
     }
 
+    pub fn enforce_for_network(&self, client_ip: IpAddr) -> Result<(), AppError> {
+        self.enforce(network_key(client_ip))
+    }
+
     pub fn enforce(&self, key: String) -> Result<(), AppError> {
         match self.limiter.check_key(&key) {
             Ok(_) => Ok(()),
@@ -61,6 +65,7 @@ fn quota_for(max: u32, window: Duration) -> Quota {
 pub struct RateLimiters {
     pub login: RateLimitPolicy,
     pub forgot: RateLimitPolicy,
+    pub forgot_ip: RateLimitPolicy,
     pub email_verification: RateLimitPolicy,
     pub refresh: RateLimitPolicy,
     pub oauth_confirmation: RateLimitPolicy,
@@ -73,6 +78,7 @@ impl RateLimiters {
         Self {
             login: RateLimitPolicy::new(config.login.max, config.login.window),
             forgot: RateLimitPolicy::new(config.forgot.max, config.forgot.window),
+            forgot_ip: RateLimitPolicy::new(config.forgot_ip.max, config.forgot_ip.window),
             email_verification: RateLimitPolicy::new(config.forgot.max, config.forgot.window),
             refresh: RateLimitPolicy::new(config.refresh.max, config.refresh.window),
             oauth_confirmation: RateLimitPolicy::new(config.token.max, config.token.window),
@@ -84,6 +90,7 @@ impl RateLimiters {
     pub fn cleanup(&self) {
         self.login.cleanup();
         self.forgot.cleanup();
+        self.forgot_ip.cleanup();
         self.email_verification.cleanup();
         self.refresh.cleanup();
         self.oauth_confirmation.cleanup();
@@ -106,7 +113,7 @@ impl EmailQuota {
     }
 
     pub fn enforce(&self, client_ip: IpAddr) -> Result<(), AppError> {
-        self.per_ip.enforce(network_key(client_ip))?;
+        self.per_ip.enforce_for_network(client_ip)?;
         self.global.enforce(GLOBAL_EMAIL_KEY.to_string())
     }
 
@@ -151,6 +158,7 @@ impl Default for EmailQuotaConfig {
 pub struct RateLimitConfig {
     pub login: RateLimitRule,
     pub forgot: RateLimitRule,
+    pub forgot_ip: RateLimitRule,
     pub refresh: RateLimitRule,
     pub token: RateLimitRule,
 }

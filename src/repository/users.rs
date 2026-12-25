@@ -1,7 +1,7 @@
 use crate::domain::device::Device;
 use crate::domain::email_verification::EmailVerification;
 use crate::domain::terms::TermsAcceptance;
-use crate::domain::user::{AccountStatus, User, normalize_email};
+use crate::domain::user::{AccountStatus, User, deserialize_roles, normalize_email};
 use mongodb::bson::oid::ObjectId;
 use mongodb::bson::{DateTime, Document, doc};
 use mongodb::options::IndexOptions;
@@ -24,6 +24,15 @@ pub enum DeviceRemoval {
     Removed,
     NotFound,
     LastDevice,
+}
+
+#[derive(Deserialize)]
+pub struct AccountAccess {
+    #[serde(default)]
+    pub status: AccountStatus,
+
+    #[serde(default, deserialize_with = "deserialize_roles")]
+    pub roles: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +117,17 @@ impl UserRepository {
 
     pub async fn find_by_id(&self, id: ObjectId) -> Result<Option<User>, mongodb::error::Error> {
         self.collection.find_one(doc! { "_id": id }).await
+    }
+
+    pub async fn find_access(
+        &self,
+        id: ObjectId,
+    ) -> Result<Option<AccountAccess>, mongodb::error::Error> {
+        self.collection
+            .clone_with_type::<AccountAccess>()
+            .find_one(doc! { "_id": id })
+            .projection(doc! { "_id": 0, "status": 1, "roles": 1 })
+            .await
     }
 
     pub async fn exists(&self, id: ObjectId) -> Result<bool, mongodb::error::Error> {
