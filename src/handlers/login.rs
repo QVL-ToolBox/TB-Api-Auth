@@ -1,5 +1,5 @@
 use crate::domain::terms::TermsAcceptance;
-use crate::domain::user::{AccountStatus, User, normalize_email};
+use crate::domain::user::{AccountStatus, User};
 use crate::error::AppError;
 use crate::handlers::cookie_session::{
     Session, cookie_client, into_cookie_session, read_device_secret,
@@ -39,7 +39,7 @@ pub async fn login(
     state
         .rate_limiters
         .login
-        .enforce(format!("{client_ip}|{}", normalize_email(&request.email)))?;
+        .enforce_for_email(client_ip, &request.email)?;
 
     let accepted_terms_version = request
         .accepted_terms_version

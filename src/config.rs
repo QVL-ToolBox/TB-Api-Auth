@@ -2,11 +2,11 @@ use crate::AUTH_VERSION;
 use crate::domain::role::Portal;
 use crate::domain::terms::DEFAULT_TERMS_VERSION;
 use crate::domain::user::User;
-use crate::services::mail::RESET_LINK_PLACEHOLDER;
-use crate::services::rate_limit::{RateLimitConfig, RateLimitRule};
+use crate::services::rate_limit::{EmailQuotaConfig, RateLimitConfig, RateLimitRule};
 use crate::validation::{PASSWORD_MIN_CHARS, validate_password_strength};
 use figment::Figment;
 use figment::providers::{Env, Format, Toml};
+use link_mail::{EMAIL_VERIFICATION_KEYS, PASSWORD_RESET_KEYS};
 use missive::MailConfig;
 use serde::Deserialize;
 use std::collections::HashSet;
@@ -15,7 +15,10 @@ use std::path::Path;
 use std::time::Duration;
 
 pub mod account;
+pub mod link_mail;
 pub mod oauth;
+
+pub use link_mail::{EmailVerificationConfig, PasswordResetConfig};
 
 pub const MIN_JWT_SECRET_BYTES: usize = 32;
 pub const MIN_INTERNAL_API_SECRET_BYTES: usize = 32;
@@ -75,6 +78,10 @@ pub enum ConfigError {
     PrivilegedDefaultRole(String),
     #[error("les sections [mail] et [password_reset] vont ensemble : section [{0}] absente")]
     IncompleteMailSetup(&'static str),
+    #[error(
+        "la section [email_verification] envoie des emails : elle exige la section [mail], absente"
+    )]
+    EmailVerificationWithoutMail,
     #[error("{0} interdit dans le fichier de configuration : utiliser la variable {1}")]
     SecretInFile(&'static str, String),
     #[error("{key} doit contenir le placeholder {placeholder}")]
@@ -117,6 +124,8 @@ pub struct Config {
     pub mail: Option<MailConfig>,
     #[serde(default)]
     pub password_reset: Option<PasswordResetConfig>,
+    #[serde(default)]
+    pub email_verification: Option<EmailVerificationConfig>,
     #[serde(default)]
     pub oauth: Option<oauth::OAuthConfig>,
     #[serde(default)]
@@ -251,26 +260,6 @@ pub enum Environment {
     #[default]
     Dev,
     Prod,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct PasswordResetConfig {
-    pub url: String,
-
-    pub product_name: String,
-
-    #[serde(default = "default_reset_ttl")]
-    pub ttl_minutes: u64,
-
-    #[serde(default)]
-    pub subject: Option<String>,
-
-    #[serde(default)]
-    pub body: Option<String>,
-}
-
-fn default_reset_ttl() -> u64 {
-    30
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -570,52 +559,23 @@ fn ensure_mail_password_not_in_file(file: &Figment, env_prefix: &str) -> Result<
 }
 
 fn ensure_mail_setup(config: &Config) -> Result<(), ConfigError> {
+    ensure_email_verification_setup(config)?;
     match (&config.mail, &config.password_reset) {
-        (Some(_), Some(password_reset)) => ensure_password_reset_values(password_reset),
+        (Some(_), Some(password_reset)) => password_reset.validate(&PASSWORD_RESET_KEYS),
         (Some(_), None) => Err(ConfigError::IncompleteMailSetup(PASSWORD_RESET_SECTION)),
         (None, Some(_)) => Err(ConfigError::IncompleteMailSetup(MAIL_SECTION)),
         (None, None) => Ok(()),
     }
 }
 
-fn ensure_password_reset_values(password_reset: &PasswordResetConfig) -> Result<(), ConfigError> {
-    ensure_not_blank([
-        ("password_reset.url", &password_reset.url),
-        ("password_reset.product_name", &password_reset.product_name),
-    ])?;
-    ensure_no_control_character("password_reset.product_name", &password_reset.product_name)?;
-    if let Some(subject) = &password_reset.subject {
-        ensure_custom_subject(subject)?;
+fn ensure_email_verification_setup(config: &Config) -> Result<(), ConfigError> {
+    let Some(email_verification) = &config.email_verification else {
+        return Ok(());
+    };
+    if config.mail.is_none() {
+        return Err(ConfigError::EmailVerificationWithoutMail);
     }
-    if let Some(body) = &password_reset.body {
-        ensure_custom_body(body)?;
-    }
-    Ok(())
-}
-
-fn ensure_custom_subject(subject: &str) -> Result<(), ConfigError> {
-    ensure_not_blank([("password_reset.subject", subject)])?;
-    ensure_no_control_character("password_reset.subject", subject)
-}
-
-fn ensure_custom_body(body: &str) -> Result<(), ConfigError> {
-    ensure_not_blank([("password_reset.body", body)])?;
-    if body.contains(RESET_LINK_PLACEHOLDER) {
-        Ok(())
-    } else {
-        Err(ConfigError::MissingPlaceholder {
-            key: "password_reset.body",
-            placeholder: RESET_LINK_PLACEHOLDER,
-        })
-    }
-}
-
-fn ensure_no_control_character(key: &'static str, value: &str) -> Result<(), ConfigError> {
-    if value.chars().any(char::is_control) {
-        Err(ConfigError::InvalidValue(key, value.to_string()))
-    } else {
-        Ok(())
-    }
+    email_verification.validate(&EMAIL_VERIFICATION_KEYS)
 }
 
 fn load_rate_limit() -> Result<RateLimitConfig, ConfigError> {
@@ -635,6 +595,26 @@ fn load_rate_limit() -> Result<RateLimitConfig, ConfigError> {
         token: RateLimitRule {
             max: rate_limit_max("AUTH_RATE_LIMIT_TOKEN_MAX", 30)?,
             window: rate_limit_window("AUTH_RATE_LIMIT_TOKEN_WINDOW_SECS", 60)?,
+        },
+    })
+}
+
+pub fn load_email_quota() -> Result<EmailQuotaConfig, ConfigError> {
+    let EmailQuotaConfig { per_ip, global } = EmailQuotaConfig::default();
+    Ok(EmailQuotaConfig {
+        per_ip: RateLimitRule {
+            max: rate_limit_max("AUTH_RATE_LIMIT_EMAIL_IP_MAX", per_ip.max)?,
+            window: rate_limit_window(
+                "AUTH_RATE_LIMIT_EMAIL_IP_WINDOW_SECS",
+                per_ip.window.as_secs(),
+            )?,
+        },
+        global: RateLimitRule {
+            max: rate_limit_max("AUTH_RATE_LIMIT_EMAIL_GLOBAL_MAX", global.max)?,
+            window: rate_limit_window(
+                "AUTH_RATE_LIMIT_EMAIL_GLOBAL_WINDOW_SECS",
+                global.window.as_secs(),
+            )?,
         },
     })
 }

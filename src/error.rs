@@ -39,6 +39,9 @@ pub enum AppError {
     #[error("compte en attente de validation par un administrateur")]
     AccountPending,
 
+    #[error("adresse email non vérifiée : ouvrez le lien d'activation reçu par email")]
+    EmailNotVerified,
+
     #[error("compte désactivé")]
     AccountDisabled,
 
@@ -63,6 +66,12 @@ pub enum AppError {
     TooManyRequests { retry_after_secs: u64 },
     #[error("erreur interne")]
     Internal,
+}
+
+impl AppError {
+    pub fn invalid_link_token() -> Self {
+        AppError::Validation("token invalide ou expiré".to_string())
+    }
 }
 
 impl From<JsonRejection> for AppError {
@@ -96,6 +105,7 @@ impl IntoResponse for AppError {
             AppError::TermsUpdateRequired => (StatusCode::FORBIDDEN, "terms_update_required"),
             AppError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             AppError::AccountPending => (StatusCode::FORBIDDEN, "account_pending"),
+            AppError::EmailNotVerified => (StatusCode::FORBIDDEN, "email_not_verified"),
             AppError::AccountDisabled => (StatusCode::FORBIDDEN, "account_disabled"),
             AppError::DeviceNotAllowed => (StatusCode::FORBIDDEN, "device_not_allowed"),
             AppError::LastAdmin => (StatusCode::CONFLICT, "last_admin"),

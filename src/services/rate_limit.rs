@@ -1,9 +1,14 @@
+use crate::domain::user::normalize_email;
 use crate::error::AppError;
 use governor::clock::{Clock, DefaultClock};
 use governor::state::keyed::DefaultKeyedStateStore;
 use governor::{Quota, RateLimiter};
+use std::net::IpAddr;
 use std::num::NonZeroU32;
 use std::time::Duration;
+
+const ONE_DAY: Duration = Duration::from_secs(24 * 3600);
+const GLOBAL_EMAIL_KEY: &str = "global";
 
 type KeyedLimiter = RateLimiter<String, DefaultKeyedStateStore<String>, DefaultClock>;
 
@@ -23,6 +28,10 @@ impl RateLimitPolicy {
 
     pub fn cleanup(&self) {
         self.limiter.retain_recent();
+    }
+
+    pub fn enforce_for_email(&self, client_ip: IpAddr, email: &str) -> Result<(), AppError> {
+        self.enforce(format!("{client_ip}|{}", normalize_email(email)))
     }
 
     pub fn enforce(&self, key: String) -> Result<(), AppError> {
@@ -52,6 +61,7 @@ fn quota_for(max: u32, window: Duration) -> Quota {
 pub struct RateLimiters {
     pub login: RateLimitPolicy,
     pub forgot: RateLimitPolicy,
+    pub email_verification: RateLimitPolicy,
     pub refresh: RateLimitPolicy,
     pub oauth_confirmation: RateLimitPolicy,
     pub oauth_token: RateLimitPolicy,
@@ -63,6 +73,7 @@ impl RateLimiters {
         Self {
             login: RateLimitPolicy::new(config.login.max, config.login.window),
             forgot: RateLimitPolicy::new(config.forgot.max, config.forgot.window),
+            email_verification: RateLimitPolicy::new(config.forgot.max, config.forgot.window),
             refresh: RateLimitPolicy::new(config.refresh.max, config.refresh.window),
             oauth_confirmation: RateLimitPolicy::new(config.token.max, config.token.window),
             oauth_token: RateLimitPolicy::new(config.token.max, config.token.window),
@@ -73,10 +84,66 @@ impl RateLimiters {
     pub fn cleanup(&self) {
         self.login.cleanup();
         self.forgot.cleanup();
+        self.email_verification.cleanup();
         self.refresh.cleanup();
         self.oauth_confirmation.cleanup();
         self.oauth_token.cleanup();
         self.personal_data.cleanup();
+    }
+}
+
+pub struct EmailQuota {
+    per_ip: RateLimitPolicy,
+    global: RateLimitPolicy,
+}
+
+impl EmailQuota {
+    pub fn from_config(config: &EmailQuotaConfig) -> Self {
+        Self {
+            per_ip: RateLimitPolicy::new(config.per_ip.max, config.per_ip.window),
+            global: RateLimitPolicy::new(config.global.max, config.global.window),
+        }
+    }
+
+    pub fn enforce(&self, client_ip: IpAddr) -> Result<(), AppError> {
+        self.per_ip.enforce(network_key(client_ip))?;
+        self.global.enforce(GLOBAL_EMAIL_KEY.to_string())
+    }
+
+    pub fn cleanup(&self) {
+        self.per_ip.cleanup();
+        self.global.cleanup();
+    }
+}
+
+fn network_key(client_ip: IpAddr) -> String {
+    match client_ip.to_canonical() {
+        IpAddr::V4(address) => address.to_string(),
+        IpAddr::V6(address) => {
+            let [a, b, c, d, ..] = address.segments();
+            format!("{a:x}:{b:x}:{c:x}:{d:x}::/64")
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct EmailQuotaConfig {
+    pub per_ip: RateLimitRule,
+    pub global: RateLimitRule,
+}
+
+impl Default for EmailQuotaConfig {
+    fn default() -> Self {
+        Self {
+            per_ip: RateLimitRule {
+                max: 10,
+                window: ONE_DAY,
+            },
+            global: RateLimitRule {
+                max: 100,
+                window: ONE_DAY,
+            },
+        }
     }
 }
 

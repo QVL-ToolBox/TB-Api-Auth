@@ -5,6 +5,32 @@ Toutes les modifications notables de ce projet sont documentées dans ce fichier
 Le format est basé sur [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/),
 et ce projet adhère au [Semantic Versioning](https://semver.org/lang/fr/).
 
+## [0.12.0] - 2026-12-25
+
+### Ajouté
+
+- Section facultative `[email_verification]` (`url`, `product_name`, `ttl_minutes` à 1440 par défaut, `subject` et `body` facultatifs), avec les mêmes validations que `[password_reset]`. Sans `[mail]`, le démarrage est refusé (`ConfigError::EmailVerificationWithoutMail`). Sans cette section, l'activation reste manuelle et les nouvelles routes répondent 404 (#515).
+- Avec cette section, `POST /register` envoie un lien d'activation à usage unique. Le compte reste `pending_validation` jusqu'à l'ouverture du lien (#515).
+- `POST /verify-email` (et `/v1/verify-email`) : active le compte et répond 200. Token inconnu, expiré, déjà utilisé, ou compte qui n'attend plus de vérification : 400 `bad_request`, comme un token de réinitialisation invalide (#515).
+- `POST /verify-email/resend` (et `/v1/verify-email/resend`) : 202 neutre dans tous les cas pour un email bien formé. Le nouveau lien remplace le précédent. Quota séparé, aux valeurs de `AUTH_RATE_LIMIT_FORGOT_*` (#515).
+- Erreur 403 `email_not_verified`, à la place de `account_pending`, pour un compte qui attend la vérification de son email (#515).
+- `users.email_verification` : champ facultatif (`sent_to`, `token_hash`, `expires_at`). Les documents existants restent lisibles sans migration et gardent l'activation manuelle. Index creux sur `email_verification.token_hash`, créé seulement avec la section (#515).
+
+### Modifié
+
+- `POST /register` renvoie aussi `email_verification_required` (`true` ou `false`), avec ou sans la section (#515).
+
+### Sécurité
+
+- Avec `[email_verification]`, `POST /register` et `POST /verify-email/resend` partagent deux quotas : 10 par 24 h et par IP (IPv6 regroupée par /64), 100 par 24 h au global. Dépassement : 429 avec `Retry-After`, aucun compte créé, aucun mail envoyé. Réglage : `AUTH_RATE_LIMIT_EMAIL_IP_MAX`, `AUTH_RATE_LIMIT_EMAIL_IP_WINDOW_SECS`, `AUTH_RATE_LIMIT_EMAIL_GLOBAL_MAX`, `AUTH_RATE_LIMIT_EMAIL_GLOBAL_WINDOW_SECS`. La recharge est continue, donc jusqu'au double le premier jour ; les compteurs repartent de zéro au redémarrage (#515).
+- Toute modification du statut par un administrateur annule la vérification en attente : un lien reçu avant ne réactive jamais un compte mis en attente ou désactivé (#515).
+- Un lien ne vaut que pour l'adresse à laquelle il a été envoyé : si l'email du compte change, il faut en demander un nouveau (#515).
+- L'ajout du rôle `admin` au démarrage à un compte existant (`ADMIN_EMAIL`) annule aussi la vérification en attente : ce compte s'active par un administrateur, jamais par un lien (#515).
+
+### Interne
+
+- L'API publique de la crate reste compatible : `ConfigError`, déjà `#[non_exhaustive]`, gagne une variante. Dans `auth::testing`, réservé aux tests, `Config` gagne le champ `email_verification` (#515).
+
 ## [0.11.1] - 2026-12-24
 
 ### Corrigé

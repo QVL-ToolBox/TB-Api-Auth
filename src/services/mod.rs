@@ -3,6 +3,7 @@ pub mod admin_guard;
 pub mod client_ip;
 pub mod cookie;
 pub mod device;
+pub mod email_verification;
 pub mod jwt;
 pub mod mail;
 pub mod password;

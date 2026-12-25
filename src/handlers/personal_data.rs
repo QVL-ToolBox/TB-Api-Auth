@@ -3,7 +3,7 @@ use crate::domain::user::{AccountStatus, User};
 use crate::error::AppError;
 use crate::handlers::cookie_session::expired_cookies;
 use crate::handlers::me::{DeviceResponse, MeResponse, horodatage, load_user, profile};
-use crate::handlers::session::refusal_for_status;
+use crate::handlers::session::refusal_for_account;
 use crate::middleware::auth::AuthUser;
 use crate::repository::login_events::LoginEvent;
 use crate::services::account_erasure::erase_account;
@@ -151,7 +151,7 @@ async fn confirm_identity(
         tracing::info!(user_id = %user_id, "Données personnelles : mot de passe refusé");
         return Err(AppError::InvalidPassword);
     }
-    match refusal_for_status(user.status) {
+    match refusal_for_account(state, &user) {
         Some(refusal) => Err(refusal),
         None => Ok((user_id, user)),
     }

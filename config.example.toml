@@ -42,6 +42,13 @@ ttl_minutes = 15                       # durée de vie du lien de réinitialisat
 # subject = "Votre mot de passe {product_name}"  # sujet du mail, facultatif ; placeholders {product_name}, {url}, {ttl_minutes}
 # body = "Ouvrez {url} (valable {ttl_minutes} minutes)."  # corps texte du mail, facultatif ; doit contenir {url}
 
+# Activation du compte par email, facultatif : sans cette section, un administrateur active chaque compte.
+# Exige [mail]. Accepte aussi subject et body, avec les mêmes règles que [password_reset].
+# [email_verification]
+# url = "http://localhost:5173/verify-email"           # page du front qui consomme ?token=
+# product_name = "My Product"                          # nom du produit, placeholder {product_name}
+# ttl_minutes = 1440                                   # durée de vie du lien d'activation
+
 # Version des CGU, facultatif : sans cette section, l'inscription exige v1 et la connexion ne contrôle rien.
 # À activer seulement quand le portail affiche déjà cette version, sinon plus personne ne se connecte.
 # [terms]

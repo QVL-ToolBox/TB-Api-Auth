@@ -123,6 +123,7 @@ pub fn test_config(
         registration: RegistrationConfig { default_roles },
         mail: None,
         password_reset: None,
+        email_verification: None,
         oauth: None,
         terms: None,
         account: None,

@@ -6,9 +6,11 @@ use crate::repository::roles::PortalRoleError;
 use crate::repository::users::RepositoryError;
 use crate::repository::{self, DatabaseError};
 use crate::routes;
-use crate::services::mail::{PasswordResetMailer, build_password_reset_mailer};
+use crate::services::mail::{
+    LinkMailer, build_email_verification_mailer, build_password_reset_mailer,
+};
 use crate::services::password::{self, PasswordChecker};
-use crate::services::rate_limit::RateLimiters;
+use crate::services::rate_limit::{EmailQuota, EmailQuotaConfig, RateLimiters};
 use crate::state::AppState;
 use missive::MailError;
 use std::net::SocketAddr;
@@ -67,7 +69,7 @@ pub enum AdminSeedError {
 pub async fn run(config_path: &str, version: &str) -> Result<(), RunError> {
     dotenvy::dotenv().ok();
 
-    let loaded = config::load(config_path).inspect_err(|error| {
+    let (loaded, email_quota) = load_configuration(config_path).inspect_err(|error| {
         eprintln!("Démarrage impossible — configuration invalide : {error}");
     })?;
     let settings = Settings {
@@ -77,24 +79,38 @@ pub async fn run(config_path: &str, version: &str) -> Result<(), RunError> {
 
     init_tracing(&settings.config.server.log_level);
 
-    serve(settings).await.inspect_err(log_failure)
+    serve(settings, &email_quota).await.inspect_err(log_failure)
 }
 
-async fn serve(settings: Settings) -> Result<(), RunError> {
+fn load_configuration(config_path: &str) -> Result<(Settings, EmailQuotaConfig), ConfigError> {
+    let settings = config::load(config_path)?;
+    let email_quota = if settings.config.email_verification.is_some() {
+        config::load_email_quota()?
+    } else {
+        EmailQuotaConfig::default()
+    };
+    Ok((settings, email_quota))
+}
+
+async fn serve(settings: Settings, email_quota: &EmailQuotaConfig) -> Result<(), RunError> {
     let password_reset_mailer = build_password_reset_mailer_or_warn(&settings)?;
+    let email_verification_mailer =
+        build_email_verification_mailer(&settings.config).map_err(RunError::Mail)?;
     let password_checker = PasswordChecker::generate().map_err(RunError::PasswordChecker)?;
     let db = repository::connect(&settings.secrets.mongo_uri).await?;
 
-    let state = AppState::new(settings, db, password_reset_mailer, password_checker);
+    let state = AppState::new(settings, db, password_reset_mailer, password_checker)
+        .with_email_verification_mailer(email_verification_mailer)
+        .with_email_quota(email_quota);
     prepare_database(&state).await?;
-    spawn_rate_limit_cleanup(state.rate_limiters.clone());
+    spawn_rate_limit_cleanup(state.rate_limiters.clone(), state.email_quota.clone());
 
     listen(state).await
 }
 
 fn build_password_reset_mailer_or_warn(
     settings: &Settings,
-) -> Result<Option<PasswordResetMailer>, RunError> {
+) -> Result<Option<LinkMailer>, RunError> {
     let mailer = build_password_reset_mailer(&settings.config).map_err(RunError::Mail)?;
     if mailer.is_none() {
         tracing::warn!(
@@ -107,6 +123,9 @@ fn build_password_reset_mailer_or_warn(
 async fn prepare_database(state: &AppState) -> Result<(), RunError> {
     ensure_indexes(state).await.map_err(RunError::Indexes)?;
     ensure_oauth_indexes(state)
+        .await
+        .map_err(RunError::Indexes)?;
+    ensure_email_verification_index(state)
         .await
         .map_err(RunError::Indexes)?;
     state
@@ -152,6 +171,13 @@ async fn ensure_oauth_indexes(state: &AppState) -> Result<(), mongodb::error::Er
         return Ok(());
     }
     state.oauth_grants.ensure_indexes().await
+}
+
+async fn ensure_email_verification_index(state: &AppState) -> Result<(), mongodb::error::Error> {
+    if state.email_verification_mailer.is_none() {
+        return Ok(());
+    }
+    state.users.ensure_email_verification_index().await
 }
 
 async fn listen(state: AppState) -> Result<(), RunError> {
@@ -225,13 +251,14 @@ fn log_failure(error: &RunError) {
     }
 }
 
-fn spawn_rate_limit_cleanup(rate_limiters: Arc<RateLimiters>) {
+fn spawn_rate_limit_cleanup(rate_limiters: Arc<RateLimiters>, email_quota: Arc<EmailQuota>) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(RATE_LIMIT_CLEANUP_PERIOD);
         ticker.tick().await;
         loop {
             ticker.tick().await;
             rate_limiters.cleanup();
+            email_quota.cleanup();
         }
     });
 }
@@ -259,6 +286,7 @@ async fn grant_admin_role(state: &AppState, existing: User) -> Result<(), AdminS
     let user_id = existing.id.ok_or(AdminSeedError::MissingUserId)?;
     let mut roles = existing.roles;
     roles.push(ADMIN_ROLE.to_string());
+    state.users.cancel_email_verification(user_id).await?;
     state.users.update_roles(user_id, &roles).await?;
     tracing::info!("Rôle admin ajouté au compte administrateur existant");
     Ok(())
@@ -367,6 +395,7 @@ mod tests {
             },
             mail: None,
             password_reset: None,
+            email_verification: None,
             oauth: None,
             terms: None,
             account: None,

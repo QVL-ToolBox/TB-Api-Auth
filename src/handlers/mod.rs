@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod analytics;
 pub mod cookie_session;
+pub mod email_verification;
 pub mod health;
 pub mod internal;
 pub mod login;

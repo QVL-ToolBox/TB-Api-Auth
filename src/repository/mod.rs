@@ -33,6 +33,6 @@ pub async fn connect(uri: &str) -> Result<Database, DatabaseError> {
     Ok(db)
 }
 
-fn later_than(instant: DateTime, delay: Duration) -> DateTime {
+pub fn later_than(instant: DateTime, delay: Duration) -> DateTime {
     DateTime::from_millis(instant.timestamp_millis() + delay.as_millis() as i64)
 }

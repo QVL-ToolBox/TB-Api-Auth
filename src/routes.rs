@@ -13,12 +13,14 @@ const OAUTH_BODY_LIMIT_BYTES: usize = 8 * 1024;
 
 pub fn router(state: AppState) -> Router {
     let internal_api_enabled = state.settings.secrets.internal_api_secret.is_some();
+    let email_verification_enabled = state.email_verification_mailer.is_some();
     let oauth = state.settings.config.oauth.clone();
+    let public = public_routes().merge(email_verification_routes(email_verification_enabled));
     Router::new()
         .merge(operational_routes())
-        .nest(API_VERSION_PREFIX, public_routes())
+        .nest(API_VERSION_PREFIX, public.clone())
         .nest(API_VERSION_PREFIX, oauth_routes(oauth))
-        .merge(public_routes())
+        .merge(public)
         .merge(internal_routes(internal_api_enabled))
         .layer(from_fn(correlation_and_access_log))
         .with_state(state)
@@ -38,6 +40,18 @@ fn internal_routes(enabled: bool) -> Router<AppState> {
         "/internal/users/resolve",
         post(handlers::internal::resolve_users),
     )
+}
+
+fn email_verification_routes(enabled: bool) -> Router<AppState> {
+    if !enabled {
+        return Router::new();
+    }
+    Router::new()
+        .route("/verify-email", post(handlers::email_verification::verify))
+        .route(
+            "/verify-email/resend",
+            post(handlers::email_verification::resend),
+        )
 }
 
 fn oauth_routes(oauth: Option<OAuthConfig>) -> Router<AppState> {

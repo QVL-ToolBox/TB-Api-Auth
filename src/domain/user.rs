@@ -1,4 +1,5 @@
 use crate::domain::device::Device;
+use crate::domain::email_verification::EmailVerification;
 use crate::domain::terms::TermsAcceptance;
 use mongodb::bson::DateTime;
 use mongodb::bson::oid::ObjectId;
@@ -23,6 +24,9 @@ pub struct User {
 
     #[serde(default)]
     pub status: AccountStatus,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email_verification: Option<EmailVerification>,
 
     #[serde(default)]
     pub whitelist_only: bool,
@@ -93,6 +97,7 @@ impl User {
             password_hash: Some(password_hash),
             roles,
             status: AccountStatus::Active,
+            email_verification: None,
             whitelist_only: false,
             devices: Vec::new(),
             terms_accepted_at: None,

@@ -1,4 +1,3 @@
-use crate::domain::user::normalize_email;
 use crate::error::AppError;
 use crate::middleware::auth::AuthUser;
 use crate::services::revocation::{clean_up_if_account_deleted, revoke_all_sessions};
@@ -101,7 +100,7 @@ pub async fn forgot(
     state
         .rate_limiters
         .forgot
-        .enforce(format!("{client_ip}|{}", normalize_email(&request.email)))?;
+        .enforce_for_email(client_ip, &request.email)?;
 
     send_reset_link(&state, &request.email).await?;
 
@@ -139,11 +138,7 @@ async fn send_reset_link(state: &AppState, email: &str) -> Result<(), AppError> 
         return Ok(());
     }
 
-    let mailer = Arc::clone(mailer);
-    let recipient = user.email;
-    tokio::spawn(async move {
-        mailer.send_link(&recipient, &token).await;
-    });
+    Arc::clone(mailer).send_in_background(user.email, token);
     Ok(())
 }
 
@@ -163,7 +158,7 @@ pub async fn reset(
             tracing::error!(error = %e, "Consommation du token de reset en échec");
             AppError::Internal
         })?
-        .ok_or_else(|| AppError::Validation("token invalide ou expiré".to_string()))?;
+        .ok_or_else(AppError::invalid_link_token)?;
 
     let password_hash = password::hash(&request.new_password).map_err(|_| AppError::Internal)?;
     let updated = state
@@ -176,7 +171,7 @@ pub async fn reset(
         })?;
 
     if !updated {
-        return Err(AppError::Validation("token invalide ou expiré".to_string()));
+        return Err(AppError::invalid_link_token());
     }
 
     revoke_all_sessions(&state, consumed.user_id).await;

@@ -1,4 +1,5 @@
 use crate::domain::device::Device;
+use crate::domain::email_verification::EmailVerification;
 use crate::domain::terms::TermsAcceptance;
 use crate::domain::user::{AccountStatus, User, normalize_email};
 use mongodb::bson::oid::ObjectId;
@@ -74,6 +75,15 @@ impl UserRepository {
         let index = IndexModel::builder()
             .keys(doc! { "email": 1 })
             .options(IndexOptions::builder().unique(true).build())
+            .build();
+        self.collection.create_index(index).await?;
+        Ok(())
+    }
+
+    pub async fn ensure_email_verification_index(&self) -> Result<(), mongodb::error::Error> {
+        let index = IndexModel::builder()
+            .keys(doc! { "email_verification.token_hash": 1 })
+            .options(IndexOptions::builder().sparse(true).build())
             .build();
         self.collection.create_index(index).await?;
         Ok(())
@@ -347,15 +357,66 @@ impl UserRepository {
         id: ObjectId,
         status: AccountStatus,
     ) -> Result<bool, mongodb::error::Error> {
-        let update = doc! { "$set": {
-            "status": status_bson(status),
-            "updated_at": DateTime::now(),
-        } };
+        let update = doc! {
+            "$set": {
+                "status": status_bson(status),
+                "updated_at": DateTime::now(),
+            },
+            "$unset": { "email_verification": "" },
+        };
         let result = self
             .collection
             .update_one(doc! { "_id": id }, update)
             .await?;
         Ok(result.matched_count == 1)
+    }
+
+    pub async fn renew_email_verification(
+        &self,
+        verification: &EmailVerification,
+    ) -> Result<bool, mongodb::error::Error> {
+        let filter = doc! {
+            "email": verification.sent_to.as_str(),
+            "status": status_bson(AccountStatus::PendingValidation),
+            "email_verification": { "$exists": true },
+        };
+        let verification_bson =
+            mongodb::bson::to_bson(verification).expect("vérification sérialisable");
+        let update = doc! { "$set": { "email_verification": verification_bson } };
+        let result = self.collection.update_one(filter, update).await?;
+        Ok(result.matched_count == 1)
+    }
+
+    pub async fn activate_by_email_verification(
+        &self,
+        token_hash: &str,
+    ) -> Result<Option<User>, mongodb::error::Error> {
+        let now = DateTime::now();
+        let filter = doc! {
+            "email_verification.token_hash": token_hash,
+            "email_verification.expires_at": { "$gt": now },
+            "status": status_bson(AccountStatus::PendingValidation),
+            "$expr": { "$eq": ["$email", "$email_verification.sent_to"] },
+        };
+        let update = doc! {
+            "$set": {
+                "status": status_bson(AccountStatus::Active),
+                "updated_at": now,
+            },
+            "$unset": { "email_verification": "" },
+        };
+        self.collection.find_one_and_update(filter, update).await
+    }
+
+    pub async fn cancel_email_verification(
+        &self,
+        id: ObjectId,
+    ) -> Result<(), mongodb::error::Error> {
+        let update = doc! { "$unset": { "email_verification": "" } };
+        self.collection
+            .update_one(doc! { "_id": id }, update)
+            .await?;
+        Ok(())
     }
 
     pub async fn delete(&self, id: ObjectId) -> Result<bool, mongodb::error::Error> {

@@ -273,7 +273,7 @@ async fn ensure_account_active(
     user: &User,
     origin: Origin<'_>,
 ) -> Result<(), AppError> {
-    let Some(refusal) = refusal_for_status(user.status) else {
+    let Some(refusal) = refusal_for_account(state, user) else {
         return Ok(());
     };
     if let Origin::Refresh(token) = origin {
@@ -318,12 +318,19 @@ async fn ensure_terms_current(
     }
 }
 
-pub fn refusal_for_status(status: AccountStatus) -> Option<AppError> {
-    match status {
+pub fn refusal_for_account(state: &AppState, user: &User) -> Option<AppError> {
+    match user.status {
         AccountStatus::Active => None,
+        AccountStatus::PendingValidation if can_verify_email(state, user) => {
+            Some(AppError::EmailNotVerified)
+        }
         AccountStatus::PendingValidation => Some(AppError::AccountPending),
         AccountStatus::Disabled => Some(AppError::AccountDisabled),
     }
+}
+
+fn can_verify_email(state: &AppState, user: &User) -> bool {
+    state.email_verification_mailer.is_some() && user.email_verification.is_some()
 }
 
 async fn issue_session(

@@ -12,9 +12,9 @@ Il se déploie lui-même. Le dépôt ToolBox ne déploie rien.
 [`Authenticator`](https://github.com/QVL-ToolBox/Authenticator) est un dépôt mince
 prêt à copier.
 
-La crate sert l'inscription, la connexion, le refresh, la réinitialisation du mot de passe, `/validate`
-pour la Gateway (voir [Accès de `/validate`](#accès-de-validate)), `GET /portals` (voir
-[Portails](#portails)) et l'[API d'administration](#api-dadministration).
+La crate sert l'inscription (avec [activation par email](#activation-du-compte-par-email-facultatif)
+facultative), la connexion, le refresh, la réinitialisation du mot de passe, `/validate` pour la Gateway
+(voir [Accès de `/validate`](#accès-de-validate)), `GET /portals` (voir [Portails](#portails)) et l'[API d'administration](#api-dadministration).
 
 ## Sommaire
 
@@ -38,7 +38,7 @@ pour la Gateway (voir [Accès de `/validate`](#accès-de-validate)), `GET /porta
 
 ```toml
 [dependencies]
-auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.11.1" }
+auth = { git = "https://github.com/QVL-ToolBox/TB-Api-Auth", tag = "v0.12.0" }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -87,7 +87,7 @@ Journalisation de `run` :
 | Configuration (fichier introuvable ou invalide, valeur obligatoire vide, secret manquant ou trop court, `ADMIN_PASSWORD` faible) | texte sur stderr : `Démarrage impossible — configuration invalide : <cause>`. Aucune connexion n'est tentée. |
 | Section `[mail]` absente | JSON : `"level":"WARN"`, aucun lien de réinitialisation ne sera envoyé |
 | Démarrage après la configuration (mail, MongoDB, index, seeds, écoute) | JSON : `"level":"ERROR"`, message `Démarrage impossible`, champ `error` |
-| Échec d'envoi du mail de réinitialisation | JSON : `"level":"ERROR"`, champ `error` = `Display` de `MailError` seul (aucun contenu du mail) |
+| Échec d'envoi du mail de réinitialisation ou d'activation | JSON : `"level":"ERROR"`, champ `error` = `Display` de `MailError` seul (aucun contenu du mail) |
 | SIGINT ou SIGTERM reçu | JSON : `"level":"INFO"`, message `Signal d'arrêt reçu, arrêt propre du serveur` |
 | Serveur arrêté sur erreur | JSON : `"level":"ERROR"`, message `Arrêt du serveur`, champ `error` |
 
@@ -170,6 +170,57 @@ body = "Hello,\n\nOpen this link within {ttl_minutes} minutes:\n{url}\n"
 invalide (hôte vide, expéditeur illisible, identifiants partiels), le démarrage échoue avec
 `RunError::Mail`, avant la connexion à MongoDB.
 
+### Activation du compte par email (facultatif)
+
+```toml
+[email_verification]
+url = "https://app.example.com/verify-email"
+product_name = "My Product"
+```
+
+- **Sans cette section** : un administrateur active chaque compte. Les routes `/verify-email` et
+  `/verify-email/resend` répondent 404.
+- **Avec cette section** : l'inscription envoie un lien `<email_verification.url>?token=<jeton>`, et le compte
+  devient `active` quand la page du front transmet ce jeton. La section exige `[mail]`, donc `[password_reset]` ;
+  sinon, `run` échoue sur la configuration.
+
+Les clés, les validations et les placeholders sont ceux de `[password_reset]`. Seuls les défauts changent :
+`ttl_minutes` vaut `1440` (24 h), `subject` vaut `Activez votre compte {product_name}`, et `body` est un texte
+français avec le lien. `mail.max_per_minute` s'applique séparément aux mails d'activation et de réinitialisation.
+
+| Route (aussi sous `/v1`) | Corps | Réponse |
+|---|---|---|
+| `POST /register` | inchangé | 201 `{ "user_id", "email_verification_required" }` (`false` sans la section) |
+| `POST /verify-email` | `{ "token" }` | 200 `{ "message" }`. 400 `bad_request` si le jeton est inconnu, expiré ou déjà utilisé, ou si le compte n'attend plus de vérification |
+| `POST /verify-email/resend` | `{ "email" }` | 202, même message que le compte existe ou non. 429 au-delà du quota. Le nouveau lien remplace le précédent |
+
+Deux quotas protègent l'envoi des mails d'activation. `POST /register` et `POST /verify-email/resend` les
+partagent, et un dépassement répond 429 avec `Retry-After`, sans créer de compte ni envoyer de mail :
+
+- par IP : 10 par 24 h (une IPv6 compte pour son réseau /64) ;
+- global : 100 par 24 h, toutes IP confondues. Une fois atteint, plus personne ne peut s'inscrire ni demander un
+  lien avant la recharge.
+
+La recharge est continue (une place toutes les 2 h 24 par IP, toutes les 14 min 24 s au global) : le premier jour
+peut donc aller jusqu'au double. Les compteurs sont en mémoire et repartent de zéro au redémarrage. Une inscription
+refusée ensuite pour un email déjà utilisé compte aussi. Réglage : `AUTH_RATE_LIMIT_EMAIL_*` (voir
+[Variables d'environnement](#variables-denvironnement)). Derrière la Gateway, `AUTH_TRUSTED_PROXIES` doit contenir
+son IP, sinon tous les clients partagent le quota d'une seule IP.
+
+Tant que l'adresse n'est pas vérifiée, la connexion avec le bon mot de passe répond 403 `email_not_verified`. Un
+mauvais mot de passe reçoit toujours 401.
+
+- Un lien ne vaut que pour l'adresse à laquelle il a été envoyé. Si l'email du compte change, le compte attend
+  toujours sa vérification et il faut demander un nouveau lien.
+- Un administrateur peut activer le compte à la main. Toute modification du statut par un administrateur annule la
+  vérification en attente : le compte ne dépend plus que de lui et répond ensuite `account_pending` ou
+  `account_disabled`.
+- Les comptes en attente créés avant l'ajout de la section gardent l'activation manuelle. Si la section est
+  retirée, tous les comptes en attente y reviennent.
+- Le compte activé garde les rôles de `registration.default_roles`.
+
+**Ordre de déploiement** : d'abord la page du front qui consomme `?token=`, ensuite la section sur l'API.
+
 ### Version des CGU (facultatif)
 
 ```toml
@@ -190,7 +241,7 @@ refusée.
 
 | Cas | Réponse |
 |---|---|
-| Compte en attente ou désactivé | 403 `account_pending` ou `account_disabled`, aucune acceptation enregistrée |
+| Compte en attente ou désactivé | 403 `account_pending`, `email_not_verified` ou `account_disabled`, aucune acceptation enregistrée |
 | Version à jour | 200, champ ignoré |
 | Version périmée ou jamais acceptée, champ absent ou vide | 403 `terms_update_required`, aucun cookie |
 | Version périmée ou jamais acceptée, champ égal à `terms.version` | acceptation enregistrée, puis 200 |
@@ -418,7 +469,7 @@ le corps `{ "password": "..." }`.
 | Corps invalide ou mot de passe vide | 400 `bad_request` |
 | Session absente ou expirée, compte déjà supprimé | 401 `unauthorized` |
 | Mot de passe faux, ou compte sans mot de passe | 403 `invalid_password` |
-| Compte non actif | 403 `account_pending` ou `account_disabled` |
+| Compte non actif | 403 `account_pending`, `email_not_verified` ou `account_disabled` |
 | Dernier admin actif (suppression) | 409 `last_admin`, aucune donnée touchée (sauf promotion en cours de suppression, voir plus bas) |
 | Trop d'essais (par utilisateur, commun aux deux routes) | 429 `too_many_requests`, avec `Retry-After` |
 | Une application n'a pas confirmé (suppression) | 502 `erasure_incomplete`, compte conservé ; certaines applications ont peut-être déjà effacé leurs données, il faut recommencer |
@@ -486,7 +537,8 @@ déjà effacé ses données. Si `ADMIN_EMAIL` est encore défini, le redémarrag
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | non ; si présent, `ADMIN_PASSWORD` suit la politique des mots de passe utilisateurs | Administrateur initial (voir [Administrateur initial](#administrateur-initial)) |
 | `PORT`, `JWT_ISSUER` | non | Surcharges appliquées après la lecture du fichier |
 | `AUTH_TRUSTED_PROXIES` | non | IP ou CIDR séparés par des virgules (défaut `127.0.0.1,::1`). Derrière la Gateway, son IP doit y figurer : sinon tous les quotas se partagent l'IP de la Gateway. |
-| `AUTH_RATE_LIMIT_{LOGIN,FORGOT,REFRESH}_{MAX,WINDOW_SECS}` | non | Quotas (défauts 5/300 s, 3/900 s, 30/60 s). Les valeurs `LOGIN` règlent aussi le quota séparé de `/me/export` et `/me/delete`, par utilisateur. |
+| `AUTH_RATE_LIMIT_{LOGIN,FORGOT,REFRESH}_{MAX,WINDOW_SECS}` | non | Quotas (défauts 5/300 s, 3/900 s, 30/60 s). Les valeurs `LOGIN` règlent aussi le quota séparé de `/me/export` et `/me/delete`, par utilisateur. Les valeurs `FORGOT` règlent aussi le quota séparé de `/verify-email/resend`, par IP et email. |
+| `AUTH_RATE_LIMIT_EMAIL_{IP,GLOBAL}_{MAX,WINDOW_SECS}` | non | Défauts 10/86400 s par IP et 100/86400 s au global. Quotas communs à `POST /register` et `POST /verify-email/resend`, lus seulement avec `[email_verification]`. |
 | `AUTH_RATE_LIMIT_TOKEN_{MAX,WINDOW_SECS}` | non | Défaut 30/60 s. Règle deux limiteurs distincts : `POST /v1/oauth/token` et `POST /v1/oauth/revoke` partagent le premier (clé IP résolue + `client_id` déclaré ; tous les `client_id` inconnus d'une IP partagent un même seau), `POST /v1/oauth/authorize` a le second (clé IP résolue). |
 
 ## Administrateur initial
@@ -497,7 +549,7 @@ Au démarrage, après les index et les rôles portail, `run` crée le premier ad
 | Situation en base | Effet |
 |---|---|
 | Aucun compte avec `ADMIN_EMAIL` | Compte créé avec le rôle `admin`, le nom `Administrateur` et `ADMIN_PASSWORD` haché |
-| Compte existant sans le rôle `admin` | Rôle `admin` ajouté, mot de passe inchangé |
+| Compte existant sans le rôle `admin` | Rôle `admin` ajouté, mot de passe inchangé, vérification d'email en attente annulée |
 | Compte existant avec le rôle `admin` | Rien |
 
 Le seed est idempotent : relancer le service avec les mêmes variables ne modifie rien, et
@@ -535,7 +587,7 @@ La base est celle que nomme `MONGO_URI`.
 
 | Collection | Contenu |
 |---|---|
-| `users` | Comptes. Index unique sur `email`. Champ facultatif `sessions_revoked_at`, daté par chaque révocation globale des sessions. `terms_version` et `terms_accepted_at` portent la dernière acceptation des CGU ; `terms_acceptances` (facultatif) en garde l'historique, `[{ version, accepted_at }]`. Avec `[terms]`, le démarrage y reprend la dernière acceptation des comptes qui n'ont pas encore d'historique. |
+| `users` | Comptes. Index unique sur `email`. Champ facultatif `sessions_revoked_at`, daté par chaque révocation globale des sessions. `terms_version` et `terms_accepted_at` portent la dernière acceptation des CGU ; `terms_acceptances` (facultatif) en garde l'historique, `[{ version, accepted_at }]`. Avec `[terms]`, le démarrage y reprend la dernière acceptation des comptes qui n'ont pas encore d'historique. `email_verification` (facultatif, `{ sent_to, token_hash, expires_at }`, empreinte seule) marque un compte qui attend la vérification de son email ; avec `[email_verification]`, index creux sur `email_verification.token_hash`. |
 | `roles` | Catalogue des rôles. Index unique sur `name`. |
 | `refresh_tokens` | Familles de refresh tokens (empreinte seule). Index TTL `expires_at` et index sur `token_hash`, `family_id`, `user_id`. Champs facultatifs `client_id`, `device_id`, `family_expires_at` pour les familles natives : absents des jetons web (jamais écrits `null`). Partout, un jeton est web quand `client_id` est absent ou `null`. |
 | `revoked_families` | Marqueurs de familles révoquées (`family_id`, `revoked_at`). Index unique `family_id`, index TTL de 180 jours sur `revoked_at`. Créés au démarrage, avec ou sans `[oauth]`. |
@@ -685,3 +737,6 @@ Les tests du mail de réinitialisation passent par un faux serveur SMTP local (`
 - 2026-12-24 (#470) : la suppression d'un compte efface ses documents de session au lieu de les révoquer, avant
   le compte pour rester relançable, puis une seconde fois après lui. Connexion, rafraîchissement, échange de
   code, demande d'autorisation et lien de réinitialisation vérifient après écriture que le compte existe encore.
+- 2026-12-25 (#515) : l'empreinte du lien d'activation est stockée dans le compte, pas dans une collection à part.
+  L'activation et le renvoi sont ainsi une seule mise à jour atomique, et la suppression du compte efface le lien
+  sans étape de plus.
